@@ -1,7 +1,10 @@
-// ESP32 "dummy executor": receives joint angles over USB serial, drives PCA9685.
-// Protocol (115200 8N1, newline-terminated):
+// ESP32 "dummy executor": receives joint angles over USB serial or WiFi, drives PCA9685.
+// Protocol (newline-terminated; USB 115200 8N1, or TCP port 3333 on dummy.local after a login - see net.c):
 //   J a0 a1 a2 a3 a4 a5   -> set target servo angles in degrees (0..180)
-//   GET                   -> replies "S a0 ... a5" with current angles
+//   GET                   -> replies "S a0 ... a5 E<engaged>" with current angles
+//   WIFI                  -> replies "W <off|connecting|up> <ip|-> <paired|unpaired> <ssid>"   (USB only)
+//   WIFI <ssid>\t<pass>   -> join that network from now on; "WIFI -" forgets it               (USB only)
+//   PAIR                  -> replies "P <key, 64 hex>": the WiFi login key, the old one revoked (USB only)
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -12,6 +15,7 @@
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "net.h"
 
 static const char *TAG = "ARM";
 
@@ -78,9 +82,14 @@ static void pca_push(void) {
     if (pca_write(buf, sizeof(buf)) != ESP_OK) ESP_LOGW(TAG, "i2c write failed");
 }
 
-static void reply(const char *s) { uart_write_bytes(UART_NUM_0, s, strlen(s)); }
+#define UART_FD (-1)   // a command that came over USB; otherwise the TCP client's socket
 
-static void handle_line(char *s) {
+static void reply(int fd, const char *s) {
+    if (fd == UART_FD) uart_write_bytes(UART_NUM_0, s, strlen(s));
+    else net_reply(fd, s);
+}
+
+static void handle_line(char *s, int fd) {
     if (s[0] == 'J' && s[1] == ' ') {
         float v[N];
         if (sscanf(s + 2, "%f %f %f %f %f %f", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5]) == 6)
@@ -101,7 +110,23 @@ static void handle_line(char *s) {
         char out[96];
         snprintf(out, sizeof(out), "S %.1f %.1f %.1f %.1f %.1f %.1f E%d\n",
                  cur[0], cur[1], cur[2], cur[3], cur[4], cur[5], engaged);
-        reply(out);
+        reply(fd, out);
+    } else if (fd == UART_FD && strncmp(s, "WIFI", 4) == 0 && (s[4] == 0 || s[4] == ' ')) {
+        // Over USB only: from WiFi, a typo could cut off the very link it came over.
+        if (s[4] == ' ') {
+            char *ssid = s + 5, *tab = strchr(ssid, '\t');
+            if (tab) *tab = 0;
+            net_set_credentials(strcmp(ssid, "-") == 0 ? "" : ssid, tab ? tab + 1 : "");
+        }
+        char out[96];
+        net_status(out, sizeof(out));
+        reply(fd, out);
+    } else if (fd == UART_FD && strcmp(s, "PAIR") == 0) {
+        // Over USB only: the cable is the proof of being at the arm. "P -" while the radio is off.
+        char out[2 + 64 + 2] = "P ";
+        if (!net_pair(out + 2)) strcpy(out + 2, "-");
+        strcat(out, "\n");
+        reply(fd, out);
     }
 }
 
@@ -112,6 +137,7 @@ void app_main(void) {
     pca_init(50.0f);
     relaxed = 0x3F;
     pca_push();                         // all channels OFF: servos stay limp until the UI engages them
+    net_start();                        // after the servos are limp: joining WiFi takes a few seconds
 
     char line[128]; int len = 0;
     int64_t last = esp_timer_get_time();
@@ -125,10 +151,12 @@ void app_main(void) {
         int n = uart_read_bytes(UART_NUM_0, rx, sizeof(rx), 1);
         for (int i = 0; i < n; i++) {
             char c = (char)rx[i];
-            if (c == '\n' || c == '\r') { if (len) { line[len] = 0; handle_line(line); len = 0; } }
+            if (c == '\n' || c == '\r') { if (len) { line[len] = 0; handle_line(line, UART_FD); len = 0; } }
             else if (len < (int)sizeof(line) - 1) line[len++] = c;
             else len = 0;
         }
+        net_line_t l;
+        while (net_next_line(&l)) handle_line(l.line, l.fd);
         
         // Timer loop to push updates to the servos at 50Hz
         int64_t now = esp_timer_get_time();

@@ -55,7 +55,7 @@
 <script>
   // Text only (textContent): the log lines are the server's output.
   const WORDS = {
-    noarm: ["The arm isn't plugged in.", "Plug the ESP32's USB cable into the laptop, then try again. Or open DUMMY without the arm: the camera, the arm views and the maths all still work."],
+    noarm: ["The arm isn't plugged in.", "Plug the ESP32's USB cable into the laptop, or power it on if it's set up for WiFi, then try again. Or open DUMMY without the arm: the camera, the arm views and the maths all still work."],
     perm: ["No permission to open the arm's USB port.", "Log out of KDE and back in once: you were added to the dialout group after this session started. Then try again."],
     busy: ["Another program has the arm's USB port.", "Close it (a serial monitor, idf monitor, or a server.py in a terminal), or unplug the USB cable and plug it back in. Then try again."],
     port: ["Another program is using port 8080.", "Something that isn't the arm server is on the port the arm UI uses. Close it, then try again."],

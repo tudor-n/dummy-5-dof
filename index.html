@@ -493,7 +493,7 @@ renderers.push(function(){
 });
 
 // ---- top bar + Move tab readouts ----
-var LINK={on:['dot g','ESP32'],limp:['dot a','ESP32 · limp'],lost:['dot a','USB lost'],sim:['dot','SIM'],off:['dot a','OFFLINE'],wait:['dot','connecting']};
+var LINK={on:['dot g','ESP32'],limp:['dot a','ESP32 · limp'],lost:['dot a','link lost'],sim:['dot','SIM'],off:['dot a','OFFLINE'],wait:['dot','connecting']};
 var rollS=Slider($('rollS'),{vertical:true,size:380,thumb:32,min:0,max:180,step:1,
  onInput:function(v){txt($('rollv'),f0(v)+'°');sendDrag('roll',{type:'roll',angle:v});},onEnd:function(){flush();}});
 function setRanges(){

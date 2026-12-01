@@ -3,13 +3,16 @@
    pip install aiohttp pyserial opencv-contrib-python numpy ultralytics
    python server.py --port COM5            real arm + camera 0 (Linux: the first non-built-in USB camera)
    python server.py --sim                  no arm (camera still works, handy for checking vision)
+   python server.py --wifi                 the arm on WiFi as dummy.local (set up once with wifi_setup.py);
+                                           with neither --port nor --wifi, USB is tried first, then WiFi
    python server.py --port COM5 --camera 1 / --no-camera
    Voice tab (hearing.py): pip install faster-whisper nvidia-cublas-cu12
 """
-import argparse, asyncio, collections, copy, json, math, random, re, sys, threading, time
+import argparse, asyncio, collections, copy, json, math, random, re, socket, sys, threading, time
 from pathlib import Path
 from aiohttp import web, WSMsgType
 import gestures
+from armlink import WIFI_HOST, WIFI_PORT, open_link, wifi_url   # the arm on WiFi, logged in
 try:
     import serial, serial.tools.list_ports
 except ImportError:
@@ -304,7 +307,7 @@ class S:
     cur = list(START_POSE); tgt = list(START_POSE)
     live = False; speed = 60.0
     tool = {}; reach = False; limited = False
-    clients = set(); port = None
+    clients = set(); port = None; link_err = None   # link_err: why the last reconnect failed
     engaged = False; unlock = False; creep = None
     pick_task = None
     # finger follow: target is the (x, y, z) last written, pitch the preferred one for the session
@@ -852,8 +855,13 @@ async def reconnect_loop():
         if S.ser is None and S.port:
             try:
                 ser, pose = await asyncio.get_running_loop().run_in_executor(None, connect_serial, S.port)
-            except Exception:
+            except Exception as e:
+                # Say why once, not every 2 s: an unplugged arm is normal, a refused key is not.
+                if str(e) != S.link_err and ("key" in str(e) or "paired" in str(e) or "firmware" in str(e)):
+                    log(f"Arm on WiFi: {e}", "warn")
+                S.link_err = str(e)
                 continue
+            S.link_err = None
             if ser is None: continue        # opened, but the firmware never answered GET: try again
             S.ser = ser; push_limits()
             if pose and len(pose) == 6:
@@ -1752,13 +1760,25 @@ def parse_state(buf):
     if m is None: return None
     return [float(g) for g in m.groups()[:6]], m.group(7) == b"1"
 
+def resolves(host, wait=6.0):
+    """True when the name resolves within `wait` s. mDNS names that don't exist can take a while
+    to fail, and getaddrinfo can't be given a timeout, so it runs in a thread."""
+    found = []
+    def look():
+        try: socket.getaddrinfo(host, WIFI_PORT, type=socket.SOCK_STREAM); found.append(True)
+        except OSError: pass
+    t = threading.Thread(target=look, daemon=True); t.start(); t.join(wait)
+    return bool(found)
+
 def connect_serial(port, wait=HANDSHAKE_S):
     """Open the port and wait until the firmware answers GET. Returns (ser, pose), or (None, None)
     when it never answers: the caller then treats the link as lost and retries, rather than driving
     an arm it can't hear on a guessed pose.
     No fixed sleep: opening the port resets the ESP32, and for the first seconds the line can carry
-    megabytes of junk with the reply buried in it, so GET is resent and everything read is searched."""
-    ser = serial.Serial(port, 115200, timeout=0.1)
+    megabytes of junk with the reply buried in it, so GET is resent and everything read is searched.
+    Over WiFi (socket://) connecting resets nothing, so the reply comes at once, and the arm may
+    still be engaged from before: the reply says so."""
+    ser = open_link(port)
     t0 = time.time(); buf = b""; next_get = t0 + 0.3
     while time.time() - t0 < wait:
         if time.time() >= next_get:
@@ -1798,6 +1818,8 @@ def main():
     global V
     ap = argparse.ArgumentParser()
     ap.add_argument("--port", help="serial port, e.g. COM5 or /dev/ttyUSB0")
+    ap.add_argument("--wifi", nargs="?", const=WIFI_HOST, metavar="HOST",
+                    help=f"the arm over WiFi, default {WIFI_HOST} (set it up once with wifi_setup.py)")
     ap.add_argument("--sim", action="store_true", help="no arm hardware (camera still runs)")
     ap.add_argument("--http", type=int, default=8080)
     ap.add_argument("--camera", type=int, default=None,
@@ -1806,19 +1828,24 @@ def main():
     a = ap.parse_args()
     if not a.sim:
         if serial is None: raise SystemExit("pip install pyserial")
-        port = a.port
+        port = wifi_url(a.wifi) if a.wifi else a.port
         if not port:
             ports = list(serial.tools.list_ports.comports())
             print("Serial ports:", [p.device for p in ports])
             hits = [p.device for p in ports if any(k in (p.description or "").upper() for k in ("CP210", "CH340", "USB", "UART"))]
-            if not hits: raise SystemExit("No ESP32 found. Use --port COMx or --sim")
-            port = hits[0]
+            if hits: port = hits[0]
+            elif resolves(WIFI_HOST): print(f"No ESP32 on USB; {WIFI_HOST} is on the network"); port = wifi_url(WIFI_HOST)
+            else: raise SystemExit(f"No ESP32 found on USB, nor {WIFI_HOST} on WiFi. Use --port COMx, --wifi HOST or --sim")
         print("Connecting to", port); S.port = port
         try: S.ser, pose = connect_serial(port)
         except serial.SerialException as e:
-            raise SystemExit(f"\nCannot open {port}: {e}\n-> Another program is probably using it (idf monitor, another server.py, serial monitor).\n   Close it, or unplug/replug the ESP32's USB, then try again.")
+            if "://" not in port:
+                raise SystemExit(f"\nCannot open {port}: {e}\n-> Another program is probably using it (idf monitor, another server.py, serial monitor).\n   Close it, or unplug/replug the ESP32's USB, then try again.")
+            S.ser, pose = None, None    # the arm off, or not on the network yet: keep trying, like a pulled cable
+            print(f"WARNING: can't reach the arm at {port} ({e}) - retrying in the background (the arm shows as lost until it answers)")
+        else:
+            if S.ser is None: print(f"WARNING: {port} opened but the ESP32 didn't answer GET within {HANDSHAKE_S:.0f} s - retrying in the background (the arm shows as lost until it answers)")
         if S.ser is not None: S.cur = pose; S.tgt = list(pose); print("Arm reports pose:", pose); push_limits()
-        else: print(f"WARNING: {port} opened but the ESP32 didn't answer GET within {HANDSHAKE_S:.0f} s - retrying in the background (the arm shows as lost until it answers)")
     if not a.no_camera:
         try:
             from vision import Vision, find_camera

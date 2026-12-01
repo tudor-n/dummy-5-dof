@@ -19,7 +19,7 @@ Three processes' worth of responsibility, two of them in one Python process.
 │   voice (threads) ─────────► hearing.py    ◄── mic       │
 │   gestures        ─────────► gestures.py   nod/wave/...  │
 └───────────┬──────────────────────────────────────────────┘
-            │ USB serial, "J a0..a5"
+            │ USB serial or WiFi (TCP, dummy.local:3333), "J a0..a5"
 ┌───────────▼──────────────────────────────────────────────┐
 │ ESP32  src/main.c    PWM only, no model of the arm       │
 └──────────────────────────────────────────────────────────┘

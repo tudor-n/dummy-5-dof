@@ -1,0 +1,3 @@
+## Fetched by the ESP-IDF component manager on the first build (flash.sh copies this into main/).
+dependencies:
+  espressif/mdns: "^1.8.0"

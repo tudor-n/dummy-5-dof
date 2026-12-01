@@ -55,7 +55,7 @@ docker run --rm "${tty_args[@]}" -u "$(id -u):$(id -g)" -e HOME=/tmp \
     cp /repo/CMakeLists.txt /work/proj/
     # src/ becomes the "main" component, as PlatformIO builds it (main may use every IDF component)
     rm -rf /work/proj/src /work/proj/main && mkdir /work/proj/main
-    cp /repo/src/*.c /repo/src/*.h /work/proj/main/ 2>/dev/null || true
+    cp /repo/src/*.c /repo/src/*.h /repo/src/idf_component.yml /work/proj/main/ 2>/dev/null || true
     cat > /work/proj/main/CMakeLists.txt <<EOF
 file(GLOB srcs "\${CMAKE_CURRENT_LIST_DIR}/*.c")
 idf_component_register(SRCS \${srcs})
