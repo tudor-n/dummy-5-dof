@@ -57,7 +57,7 @@ An ESP32 drives the servos, a Python server does the kinematics and vision, and 
 from a browser.
 
 ```
-browser  ──WebSocket/MJPEG──  server.py (IK, vision, pick logic)  ──USB serial──  ESP32  ──I2C──  PCA9685  ──PWM──  6x MG996R
+browser  ──WebSocket/MJPEG──  server.py (IK, vision, pick logic)  ──USB or WiFi──  ESP32  ──I2C──  PCA9685  ──PWM──  6x MG996R
                                    │
                               USB camera  ──  4x ArUco markers on the table
 ```
@@ -85,9 +85,15 @@ precision.
 
 ```bash
 pip install -r requirements.txt
-pio run -t upload                      # firmware, once
+./flash.sh                             # firmware, once (ESP-IDF in Docker)
 python server.py --port COM5           # auto-detects a CP210x/CH340 port if omitted
 ```
+
+**On WiFi instead of the USB cable:** `python wifi_setup.py "Your network"` once, over USB. It asks
+for the password, stores it on the ESP32, and pairs this computer: from then on only this computer
+can drive the arm over WiFi (pairing again over USB, from any computer, takes that over). Then power
+the ESP32 from any USB charger and run `python server.py --wifi`; with no arm on USB, `server.py` and
+the desktop app find `dummy.local` by themselves. See [docs/HARDWARE.md](docs/HARDWARE.md#wiring).
 
 Then open <http://localhost:8080>.
 

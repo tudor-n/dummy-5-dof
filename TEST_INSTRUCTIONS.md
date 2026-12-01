@@ -495,6 +495,31 @@ voice: "Dummy, hello" (a wave), "Dummy, thank you" (a slow bow), "Dummy, bad boy
 looks away), "Dummy, do a trick", and "Dummy, banana" (a short phrase that isn't a command): a
 puzzled head tilt and a rising "hm?".
 
+### 8f. WiFi instead of the USB cable
+
+1. With the laptop's USB in and DUMMY closed: `./flash.sh`, then
+   `python wifi_setup.py "Your network"`. Expect `Paired.`, `The arm is at 192.168.x.y.` and then
+   `dummy.local answers and accepts this computer.` A 5 GHz-only network can't be joined (the
+   ESP32 is 2.4 GHz).
+2. `python wifi_setup.py` with no name shows the state (`paired`, and whether this computer has a
+   key); `--forget` puts it back to USB-only.
+3. Unplug the laptop's USB, power the ESP32 from a phone charger, servo PSU on.
+   `python server.py --wifi`: expect `Arm reports pose: ...`, then Live on and jog. Motion should
+   be as smooth as on USB; stutter means bursts on the radio, worth reporting.
+4. Start it with no arm on USB and no `--wifi` (or open the desktop app): it should find
+   `dummy.local` by itself.
+5. Link loss: switch the router off, or take the laptop out of range, while Live is on. Within
+   ~3 s the UI shows **link lost** and Live goes off. The arm holds its last pose meanwhile (the ESP32
+   is still powered), so do this with the gripper braked. Router back: it reconnects by itself,
+   Live off.
+6. Restart the ESP32 (unplug the charger) while the server runs: same as 5, and it comes back.
+7. The login. Move `~/.config/dummy/arm_key` away and start `python server.py --wifi`: the log says
+   this computer isn't paired, and the arm doesn't move. Put it back: it connects within 2 s.
+8. Revoking. With the server connected over WiFi, plug in USB and run `python wifi_setup.py --pair`.
+   The WiFi session ends within a second; the server reconnects
+   with the new key by itself. Copy the *old* key file to another computer, or keep a copy and
+   restore it: the arm refuses it (`the arm refused this computer's key`).
+
 ---
 
 

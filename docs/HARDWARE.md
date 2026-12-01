@@ -7,7 +7,7 @@
 | Aluminium 6-DOF arm frame | Generic AliExpress kit |
 | 5x MG996R (180°) | Base, shoulder, elbow, wrist pitch, wrist roll |
 | 1x MG996R modified to 360° | Gripper. Continuous rotation, so it has no position feedback |
-| ESP32-WROOM | Receives commands over USB, drives the PCA9685 |
+| ESP32-WROOM | Receives commands over USB or WiFi, drives the PCA9685 |
 | PCA9685 | 16-channel PWM driver, I2C address `0x40` |
 | 220 V → 5 V PSU | **Servo power only.** Must not come from the laptop |
 | USB webcam | Fixed mount, high on the robot's right, pointing down |
@@ -23,7 +23,15 @@ laptop ──USB-C── ESP32 ──I2C── PCA9685 ──PWM── 6 servos
 ```
 
 The ESP32 takes logic power and serial from the laptop's USB. The servos take power from
-the mains PSU. **The grounds must be common** and the servo rail must never be fed from
+the mains PSU.
+
+**Or on WiFi:** the ESP32 can instead run from any USB-C phone charger (1 A or more: the radio
+draws 300-400 mA peaks, and a weak charger browns it out mid-transmit) and take its commands over
+WiFi. Nothing else in the wiring changes. Without the laptop's USB, the common ground runs through
+the PCA9685's GND only, so check that wire is there. One behaviour differs: pulling the laptop's
+USB powers the ESP32 down and the arm goes limp, but a dropped WiFi link leaves the ESP32 powered,
+holding its last command - including a gripper that was squeezing. Keep the servo PSU's switch in
+reach. **The grounds must be common** and the servo rail must never be fed from
 USB - six MG996R under load will brown out the ESP32 and the symptom looks like random
 joint jumps, not like a power problem.
 
@@ -110,8 +118,22 @@ positions possible in the first place.
 no link lengths, no notion of a tool. It receives joint angles and writes PWM. All the
 intelligence is in `server.py`, so it can be changed without reflashing.
 
-- ESP-IDF, `[env:esp32dev]`, 2 MB flash, `pio run -t upload`
+- ESP-IDF 5.5, 2 MB flash, built and flashed by `./flash.sh` (Docker, no PlatformIO)
 - UART0, 115200 8N1, newline-terminated
+- **WiFi** (`src/net.c`): the same protocol over TCP port 3333, announced over mDNS as
+  `dummy.local`. The network is set over USB with `wifi_setup.py` and kept in the ESP32's NVS,
+  never in the repo; with none saved the radio stays off. Modem sleep is off and `TCP_NODELAY` on,
+  or the 50 Hz stream arrives in bursts
+- **WiFi login.** Only the computer paired over USB can drive the arm over WiFi. `PAIR` makes a
+  random 256-bit key, stores it in NVS and hands it over the cable; the previous key stops working
+  and its session is ended. `wifi_setup.py` saves it in `~/.config/dummy/arm_key` (Windows:
+  `%APPDATA%\dummy\arm_key`), readable by that user only. Every connection is challenged: the arm
+  sends `C <nonce>`, the client answers `A <HMAC-SHA256(key, nonce)>`, the arm replies `A ok` or
+  `A no` and hangs up, so the key never crosses the network and a recorded login can't be
+  replayed. Until it logs in a connection can do nothing and can't push out the logged-in one;
+  a successful login takes over the session (the newest wins, so a server reconnecting after a
+  dead link gets straight back in). Not covered: the commands after login aren't encrypted, so
+  someone already on your WiFi with the skill could tamper with a live session. USB needs no login
 - PCA9685 at 50 Hz, all six channels written in one I2C transaction
 - Exponential approach to target with a **180 °/s firmware-side cap**, a safety net
   independent of whatever the server asks for
@@ -128,6 +150,9 @@ intelligence is in `server.py`, so it can be changed without reflashing.
 | `L <ch> <lo> <hi>` | Hard per-channel limits, enforced in firmware |
 | `R <bitmask>` | Bit set = cut PWM on that channel (limp). `R 0` engages everything |
 | `GET` | Replies `S <a0..a5> E<engaged>` |
+| `WIFI` | Replies `W <off\|connecting\|up> <ip\|-> <paired\|unpaired> <ssid>`. USB only |
+| `WIFI <ssid><TAB><password>` | Join that network now and at every boot; `WIFI -` forgets it. USB only |
+| `PAIR` | Replies `P <64 hex>`, a new WiFi login key; the old one is revoked. `P -` with no network. USB only |
 
 Moving a channel wakes it from the relaxed state automatically.
 
