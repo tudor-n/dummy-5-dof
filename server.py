@@ -654,7 +654,7 @@ async def rest_seq():
 # hand, or solve with a mirrored joint. unlock and live are safe only when switching OFF.
 # The Voice tab's own messages never move the arm (a spoken command arrives as its own message), and a
 # gesture pauses follow's writes and comes back to where it started.
-FOLLOW_SAFE = frozenset(("follow", "follow_z", "speed", "client", "resync", "vset", "detect", "cam_click",
+FOLLOW_SAFE = frozenset(("follow", "follow_z", "speed", "client", "resync", "vset", "cam_auto", "detect", "cam_click",
                          "pose_lock", "grip", "roll", "jaws", "voice_set", "voice_ptt", "voice_train", "voice_mics",
                          "gesture"))
 FOLLOW_HOVER = (20.0, 400.0)   # mm above the table; a held Low / High also stops where the arm can't reach
@@ -1084,7 +1084,7 @@ async def handle(ws, m):
             r, ok = await voice_gesture(m["name"])
             log(f"Gesture: {r}", "ok" if ok else "warn")
     elif t == "handover": start_seq(handover_seq(), "a hand-over")    # needs no camera: it's a fixed point
-    elif V is None and t in ("cam_click", "goto_click", "pick_click", "pick_detected", "put_down", "vset", "detect", "pose_lock", "follow_z",
+    elif V is None and t in ("cam_click", "goto_click", "pick_click", "pick_detected", "put_down", "vset", "cam_auto", "detect", "pose_lock", "follow_z",
                              "marker_record", "marker_apply", "marker_reset", "marker_tape",
                              "roll_zero", "roll_flip", "jaws"):
         log("Vision is not running (camera files missing, --no-camera, or OpenCV not installed).", "err")
@@ -1128,6 +1128,7 @@ async def handle(ws, m):
             start_pick(b["x"], b["y"], b["closing"], b["name"])
     elif t == "put_down": start_seq(place_seq(bool(m.get("back"))), "putting it back" if m.get("back") else "putting it down")
     elif t == "vset": V.set_setting(m["key"], m.get("value"))
+    elif t == "cam_auto": V.start_auto_expose()
     elif t == "detect":
         V.detect_on = bool(m["on"])
         if m.get("prompt", "").strip():
