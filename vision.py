@@ -6,6 +6,7 @@ import itertools, json, math, os, threading, time
 from collections import deque
 from pathlib import Path
 import cv2, numpy as np
+import camctl
 
 # Hand-measured layout from the OLD base position. Re-measure with the arm (Camera tab -> Marker calibration).
 DEFAULT_MARKERS = {0: [36.1, 185.8, 7.4], 1: [52.1, -181.8, 7.2], 2: [206.2, 263.9, 10.4], 3: [244.7, -236.3, 7.5]}
@@ -27,7 +28,13 @@ DEFAULT_SETTINGS = {
     "follow_hover": 110.0, "follow_finger_z": 15.0, "follow_lead": 30.0,
     "follow_pitch": None,                  # None = the tool pitch when follow is switched on
     "follow_deadband": 3.0,                # mm the aim must move before the arm is sent anywhere
+    # the camera's own controls (camctl.py), pushed to it on open and on every change. Blank = the
+    # camera's default: auto exposure, its own gain. Auto-set exposure (Setup -> Camera image) fills
+    # cam_exposure and cam_gain in, never going past cam_max_exposure (driver units, UVC 100 us).
+    "cam_exposure": None, "cam_gain": None, "cam_backlight": None, "cam_powerline": None,
+    "cam_keep_fps": False, "cam_max_exposure": 200,
 }
+CAM_BLANK = ("cam_exposure", "cam_gain", "cam_backlight", "cam_powerline")
 # MediaPipe's 21-landmark hand: thumb, index, middle, ring, pinky, and the palm across them
 HAND_EDGES = ((0, 1), (1, 2), (2, 3), (3, 4), (0, 5), (5, 6), (6, 7), (7, 8), (5, 9), (9, 10), (10, 11),
               (11, 12), (9, 13), (13, 14), (14, 15), (15, 16), (13, 17), (17, 18), (18, 19), (19, 20), (0, 17))
@@ -211,6 +218,10 @@ class Vision:
         self.click = None          # (x, y, u, v) in full-res pixels
         self.detect_on = False; self.prompts = ["screwdriver", "tool handle", "metal tool", "pen", "pencil"]
         self.dets = []; self.track = deque(maxlen=5)
+        # camera controls and light (camctl.py)
+        self.ctl = None; self.cam_ranges = {}; self.cam_notes = []
+        self.light = None; self.light_n = 0; self.glare_markers = []
+        self.ae = {"running": False, "last": None}
 
     # ---------- persistence ----------
     def _load(self):
@@ -239,8 +250,67 @@ class Vision:
         d = DEFAULT_SETTINGS[key]
         if isinstance(d, bool): val = bool(val)
         elif key in ("pick_pitch", "follow_pitch"): val = None if val in (None, "") else float(val)
+        elif key.startswith("cam_"): val = None if val in (None, "") and key in CAM_BLANK else int(round(float(val)))
         else: val = float(val)
         self.s[key] = val; self.save()
+        if key.startswith("cam_"): self.apply_camera()
+
+    # ---------- camera controls + light ----------
+    def apply_camera(self):
+        """Push the cam_* settings to the camera (Linux; elsewhere the camera keeps its own)."""
+        if self.ctl is None: return
+        notes = camctl.apply(self.ctl, self.s)
+        for n in notes:
+            if n not in self.cam_notes: self.log(n, "warn")
+        self.cam_notes = notes
+        self.cam_ranges = camctl.ranges(self.ctl)
+
+    def _meter_light(self, gray, centers):
+        """Meter the table (the box around the markers) rather than the whole frame, and name
+        any marker that should be in view but sits in a blown-out patch."""
+        proj = {}
+        if self.rvec is not None:
+            ids = sorted(self.markers)
+            proj = {i: p for i, p in zip(ids, self.project([self.markers[i] for i in ids]))}
+        pts = list(proj.values()) or list(centers.values())
+        roi = None
+        if len(pts) >= 3:
+            a = np.asarray(pts, float); lo, hi = a.min(axis=0), a.max(axis=0); pad = 0.1 * (hi - lo)
+            roi = (*(lo - pad), *(hi + pad))
+        self.light = camctl.meter(gray, roi)
+        r = max(8, int(0.015 * gray.shape[1]))
+        self.glare_markers = [i for i in sorted(proj) if i not in centers and camctl.sat_near(gray, proj[i], r) > 0.15]
+        self.light_n += 1
+
+    def start_auto_expose(self):
+        """Software auto-exposure, once, in a thread; the result is saved as cam_exposure / cam_gain."""
+        if self.ctl is None:
+            self.log("Auto-set exposure needs the camera's controls (Linux, camera running).", "err"); return
+        if self.ae["running"]: return
+        self.ae["running"] = True
+        threading.Thread(target=self._auto_expose, daemon=True).start()
+
+    def _auto_expose(self):
+        def measure():
+            n = self.light_n
+            t = time.time() + 2.0
+            while self.light_n < n + 2 and time.time() < t: time.sleep(0.02)   # two fresh frames
+            return self.light or {"mean": 0.0}
+        try:
+            self.log("Auto-setting exposure...", "info")
+            r = camctl.auto_expose(self.ctl, measure, cap=int(self.s["cam_max_exposure"]))
+            if r["exposure"] is not None:
+                self.s["cam_exposure"] = r["exposure"]
+                if r["gain"] is not None: self.s["cam_gain"] = r["gain"]
+                self.save()
+            gain = "" if r["gain"] is None else f", gain {r['gain']}"
+            if r["ok"]: self.log(f"Exposure set: {r['exposure']}{gain}, brightness {r['mean']:.0f}/255.", "ok")
+            else: self.log(f"Auto-set exposure: {r['why']} (exposure {r['exposure']}{gain}).", "warn")
+            self.ae["last"] = {k: r[k] for k in ("ok", "exposure", "gain", "why")}
+        except OSError as e:
+            self.log(f"Auto-set exposure failed: {e}", "err")
+        finally:
+            self.ae["running"] = False
 
     # ---------- table plane + marker calibration ----------
     def _fit_plane(self):
@@ -585,6 +655,10 @@ class Vision:
         cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter.fourcc(*"MJPG"))
         w, h = self.calib_res or (1920, 1080)
         cap.set(cv2.CAP_PROP_FRAME_WIDTH, w); cap.set(cv2.CAP_PROP_FRAME_HEIGHT, h)
+        if self.ctl is not None: self.ctl.close(); self.ctl = None
+        if os.name != "nt":
+            try: self.ctl = camctl.Controls.open(f"/dev/video{self.cam_index}")
+            except OSError as e: self.log(f"Camera controls unavailable ({e}): exposure stays on the camera's auto.", "warn")
         return cap
 
     def _capture_loop(self):
@@ -624,6 +698,7 @@ class Vision:
                              "Watch the intrinsics-check figure instead - under 2 mm means they "
                              "are good enough for this workspace.", "info")
                 self.log(f"Camera running at {w}x{h}", "info")
+                self.apply_camera()       # after the format is set and streaming: some cameras reset controls on it
                 for m in self.warn: self.log(m, "warn")
             frame = cv2.remap(raw, self.m1, self.m2, cv2.INTER_LINEAR)
             self.frame = frame
@@ -644,6 +719,7 @@ class Vision:
             centers = {int(i): c[0].mean(axis=0) for i, c in zip(ids.flatten(), corners)}
         self.seen = sorted(centers)
         self.centers = centers
+        self._meter_light(gray, centers)
         need = sorted(self.markers)
         if all(i in centers for i in need) and not self.pose_locked:
             got = self.solve_pose([self.markers[i] for i in need], [centers[i] for i in need])
@@ -905,6 +981,10 @@ class Vision:
                 "tape": self.tape, "tape_check": self.tape_check(), "aruco_mm": self.aruco_mm,
                 "intrinsics_check": self.intrinsics_check(), "offsets": self.marker_offsets(),
                 "settings": self.s, "roll": self.roll, "detect": self.detect_on, "prompts": self.prompts,
+                "light": None if self.light is None else {
+                    "mean": round(self.light["mean"], 1), "sat": round(self.light["sat"], 4), "dark": round(self.light["dark"], 3),
+                    "verdict": camctl.verdict(self.light), "glare_markers": self.glare_markers},
+                "cam": {"controls": self.ctl is not None, "ranges": self.cam_ranges, "notes": self.cam_notes, "ae": self.ae},
                 "dets": [{"name": d["name"], "conf": round(d["conf"], 2), "x": round(d["x"], 1), "y": round(d["y"], 1),
                           "closing": None if d["closing"] is None else round(d["closing"], 1)} for d in self.dets[:5]],
                 "click": None if self.click is None else {"x": round(self.click[0], 1), "y": round(self.click[1], 1),

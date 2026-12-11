@@ -125,8 +125,13 @@
   var FOL = [['follow_hover', 'Hover height above table', 'mm, 20-400 (the arm may reach less)'], ['follow_finger_z', 'Finger height above table', 'mm, corrects the aim'],
     ['follow_lead', 'Aim ahead of the fingertip', 'mm'], ['follow_deadband', 'Deadband', 'mm, ignores hand tremor'],
     ['follow_pitch', 'Follow tool pitch', 'preferred; blank = pitch at engage, ' + MINUS + '90 = down']];
-  var BLANK = { pick_pitch: 1, follow_pitch: 1 };   // settings where blank means "keep the current pitch"
-  var SUBS = [['back', A.LARR + ' Camera'], ['mk', 'Markers'], ['roll', 'Wrist roll'], ['set', 'Pick settings'], ['fol', 'Finger follow'], ['xyz', 'Go to XYZ'], ['log', 'Log & warnings']];
+  // the camera's own controls (camctl.py); blank = the camera's default (auto exposure)
+  var CAMS = [['cam_exposure', 'Exposure', 'blank = auto · UVC units of 0.1 ms'], ['cam_gain', 'Gain', 'blank = camera default'],
+    ['cam_max_exposure', 'Auto-set exposure cap', 'longer = brighter, blurrier'], ['cam_backlight', 'Backlight compensation', 'blank = camera default'],
+    ['cam_powerline', 'Power line frequency', '0 off · 1 = 50 Hz · 2 = 60 Hz']];
+  // settings where blank means "keep the current pitch", or for cam_*, the camera's default
+  var BLANK = { pick_pitch: 1, follow_pitch: 1, cam_exposure: 1, cam_gain: 1, cam_backlight: 1, cam_powerline: 1 };
+  var SUBS = [['back', A.LARR + ' Camera'], ['mk', 'Markers'], ['roll', 'Wrist roll'], ['set', 'Pick settings'], ['fol', 'Finger follow'], ['img', 'Camera image'], ['xyz', 'Go to XYZ'], ['log', 'Log & warnings']];
   var sh = '<div class="x br" style="left:0;top:0;width:260px;height:472px"><div class="x lb" style="left:20px;top:16px">Camera setup</div>';
   each(SUBS, function (s, i) { sh += '<div id="su' + s[0] + '" class="cr nodot" data-a="sub" data-s="' + s[0] + '" style="top:' + (39 + i * 52) + 'px"><span class="nm">' + esc(s[1]) + '</span></div>'; });
   sh += '</div>';
@@ -160,6 +165,13 @@
   sh += '<div id="sxfol" class="x" style="left:260px;top:0;width:764px;height:472px;display:none">' + setGrid(FOL) +
     '<div class="x sl2" style="left:28px;top:212px;width:708px">With <b>Follow finger</b> on, point with your index finger (other fingers curled) and the tool hovers at the hover height over the spot just ahead of your fingertip. Curl the finger or pull the hand away and it holds. ' +
     'The camera cannot see how high your finger is, so it assumes the finger height above: if the aim is always off away from or toward the camera, change it. On a keyboard, F toggles follow.</div>' + SAVED + '</div>';
+  // camera image: exposure / gain, the auto-set, and what the light is like right now
+  sh += '<div id="sximg" class="x" style="left:260px;top:0;width:764px;height:472px;display:none">' + setGrid(CAMS) +
+    '<div id="cimgfps" class="x pl" data-a="vtog" data-s="cam_keep_fps" style="left:388px;top:146px;width:236px">Keep frame rate</div>' +
+    B('pr h44', 'camauto', 28, 206, 230, 'Auto-set exposure') + B('h44', 'camreset', 266, 206, 190, 'Back to camera auto') +
+    '<div id="cimglight" class="x m pre" style="left:28px;top:262px;width:708px;height:108px;font-size:13px;line-height:18px"></div>' +
+    '<div class="x sl2" style="left:28px;top:378px;width:708px">Auto-set meters the table (ignoring glare spots), keeps the exposure under the cap so a moving hand stays sharp, and adds gain for the rest. Run it again when the room light changes. ' +
+    '<b>Keep frame rate</b> stops the camera\'s own auto exposure slowing to 15 fps in a dim room. Glare cannot be fixed by exposure: move or diffuse the lamp.</div>' + SAVED + '</div>';
   // xyz
   sh += '<div id="sxxyz" class="x" style="left:260px;top:0;width:764px;height:472px;display:none">' +
     '<div id="ctip" class="x m" style="left:28px;top:20px;width:708px;font-size:14px;line-height:18px;white-space:nowrap"></div>' +
@@ -311,7 +323,9 @@
   act('crj', { tap: function () { send({ type: 'jaws', angle: jawAngle }); } });
   var croll = A.Slider($('crollS'), { size: 556, thumb: 32, min: 0, max: 180, step: 1,
     onInput: function (v) { txt($('crollv'), f0(v)); A.sendDrag('roll', { type: 'roll', angle: v }); }, onEnd: function () { A.flush(); } });
-  each(SET.concat(FOL), function (a) {
+  act('camauto', { tap: function () { send({ type: 'cam_auto' }); } });
+  act('camreset', { tap: function () { send({ type: 'vset', key: 'cam_exposure', value: '' }); send({ type: 'vset', key: 'cam_gain', value: '' }); } });
+  each(SET.concat(FOL, CAMS), function (a) {
     A.field('set_' + a[0], { label: a[1], hint: a[2], blank: !!BLANK[a[0]],
       get: function () { return V ? V.settings[a[0]] : null; },
       set: function (v) { send({ type: 'vset', key: a[0], value: v }); } });
@@ -444,6 +458,10 @@
     if (!V.measured) add('warn', 'Marker positions are still the old hand-measured values. Use Setup ' + A.RARR + ' Markers after moving the base.');
     if (V.tape_check && !V.tape_check.ok) add('err', 'Marker model fails the tape check by ' + V.tape_check.worst.toFixed(0) + ' mm. This is a SHAPE error - solvePnP will absorb part of it as camera tilt and every table coordinate will be wrong. Rebuild from tape.');
     if (V.pose && !V.healthy) add('err', 'POSE UNRELIABLE - ' + V.health);
+    var L = V.light;
+    if (L && L.glare_markers && L.glare_markers.length) add('err', 'Glare on marker ' + L.glare_markers.join(', ') + ': it should be in view but sits in a blown-out patch, so the pose cannot use it.');
+    if (L && L.verdict) add('warn', L.verdict[1]);
+    if (V.cam) each(V.cam.notes, function (x) { add('warn', x); });
     if (V.rejects) add('warn', V.rejects + ' pose solves rejected in a row - the pose on screen is stale. Check the log for why.');
     if (V.calib && V.calib.rms != null && V.calib.rms > 1.0) add('warn', 'Camera calibration RMS is ' + V.calib.rms.toFixed(2) + ' px. Above ~1 px the intrinsics are too coarse for mm work - rerun calibrate_camera.py with a larger board.');
     // 'no provenance file' and 'file present but RMS unrecorded' are different things: only the first stops the stream resolution being checked.
@@ -506,6 +524,16 @@
       each(SET, function (a) { var v = V.settings[a[0]]; A.fieldShow('set_' + a[0], v == null ? 'keep' : String(v)); });
     } else if (sub == 'fol') {   // an older server has no follow_* keys: a dash, not a value
       each(FOL, function (a) { var v = V.settings[a[0]]; A.fieldShow('set_' + a[0], v != null ? String(v) : BLANK[a[0]] && a[0] in V.settings ? 'keep' : MINUS); });
+    } else if (sub == 'img') {   // an older server has no cam_* keys
+      each(CAMS, function (a) { var v = V.settings[a[0]]; A.fieldShow('set_' + a[0], v != null ? String(v) : !(a[0] in V.settings) ? MINUS : a[0] == 'cam_exposure' ? 'auto' : 'default'); });
+      tog($('cimgfps'), 'on', V.settings.cam_keep_fps);
+      var L = V.light, C = V.cam || {}, R = C.ranges || {}, ae = C.ae || {};
+      tog(cam.querySelector('[data-a=camauto]'), 'dis', !C.controls || ae.running);
+      var lines = [L ? 'brightness ' + f0(L.mean) + '/255 · blown out ' + (100 * L.sat).toFixed(1) + '% · crushed black ' + (100 * L.dark).toFixed(1) + '% · ' + Math.round(V.fps) + ' fps'
+        + (L.verdict ? '\n' + L.verdict[1] : '') : 'no frames yet'];
+      lines.push(!C.controls ? 'This camera\'s controls are not reachable (Linux only): it keeps its own auto exposure.'
+        : ae.running ? 'Auto-setting exposure...' : 'camera ranges: ' + (CAMS.filter(function (a) { return R[a[0]]; }).map(function (a) { var r = R[a[0]]; return a[1].toLowerCase() + ' ' + r.min + MINUS + r.max + ' (default ' + r['default'] + ')'; }).join(' · ') || 'none reported'));
+      txt($('cimglight'), lines.join('\n'));
     }
   }
 
