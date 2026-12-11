@@ -1737,6 +1737,11 @@ async def video(req):
 async def frame(req):
     # single JPEG, for browsers that cannot show the multipart MJPEG stream in an <img>
     # ?w=640&h=360 asks for a downscaled, lower-quality copy (the tablet shows the feed at exactly that size)
+    # ?raw=1 is the camera frame without the drawings, 640 wide (Appy's presence: is Tudor at the bench?)
+    if req.query.get("raw") == "1":
+        raw = V.raw_jpg() if V is not None else None
+        if raw is None: return web.Response(status=503, text="no frame")
+        return web.Response(body=raw, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
     if V is None or V.jpg is None: return web.Response(status=503, text="no frame")
     jpg = V.jpg
     try: w, h = int(req.query.get("w", 0)), int(req.query.get("h", 0))

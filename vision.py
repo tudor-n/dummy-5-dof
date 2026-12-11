@@ -213,6 +213,7 @@ class Vision:
         self.frame = None; self.res = (0, 0); self.fps = 0.0
         self.jpg = None; self.seq = 0
         self.annot = None; self.small = None; self.small_key = None   # overlaid frame + its downscaled JPEG
+        self.raw = None; self.raw_key = None                          # the plain frame as a small JPEG (Appy)
         self.tip_cur = self.tip_tgt = None; self.jaw_deg = None
         self.follow_overlay = None   # set by server.py while following: {lm, tip, pointing, target, state}
         self.click = None          # (x, y, u, v) in full-res pixels
@@ -952,6 +953,20 @@ class Vision:
             if not ok: return None
             self.small, self.small_key = buf.tobytes(), key
         return self.small
+
+    def raw_jpg(self, width=640, q=80):
+        """The camera frame without any drawings, scaled to `width`: Appy's presence checks it
+        for a person and a face, and the markers and hand lines would get in the way. Cached per
+        frame, like small_jpg."""
+        f = self.frame
+        if f is None: return None
+        key = (id(f), self.seq, width, q)
+        if self.raw_key != key:
+            h = round(f.shape[0] * width / f.shape[1])
+            ok, buf = cv2.imencode(".jpg", cv2.resize(f, (width, h), interpolation=cv2.INTER_AREA), [cv2.IMWRITE_JPEG_QUALITY, q])
+            if not ok: return None
+            self.raw, self.raw_key = buf.tobytes(), key
+        return self.raw
 
     def _grid(self, d, P):
         for fixed_x in range(0, 401, 50):
