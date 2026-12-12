@@ -74,13 +74,11 @@ def test_the_arm_past_the_edge_of_a_box_is_not():
 
 
 class _Vis:
-    """Just what _why_not and best_target read."""
+    """Just what _why_not reads."""
     _why_not = V.Vision._why_not
-    best_target = V.Vision.best_target
 
     def __init__(self, conf=0.25, reach=lambda x, y: x < 300):
         self.s = {"detect_conf": conf}; self.can_pick = reach
-        self.detect_on = True; self.dets = []; self.track = [(1.0, 2.0)]
 
 
 def det(x, conf=0.5, box=(0, 0, 10, 10)):
@@ -98,13 +96,119 @@ def test_why_not():
     assert v._why_not(det(100), (100, 0), None) == "reach"      # can't tell: not a target
 
 
+# --------------------------------------------------------------------------- following objects across rounds
+
+def obj(x, y, conf=0.5, name="pen", why=None, closing=None):
+    return {"x": x, "y": y, "conf": conf, "name": name, "why": why, "closing": closing}
+
+
+def rounds(tr, *frames):
+    for f in frames: tr.update([dict(d) for d in f])
+
+
 def test_the_target_skips_what_cant_be_picked():
-    v = _Vis()
-    v.dets = [dict(det(350, conf=0.9), why="reach"), dict(det(120, conf=0.6), why=None)]
-    b = v.best_target()
-    assert b and b["conf"] == 0.6, b
-    v.dets = [dict(det(350, conf=0.9), why="reach")]
-    assert v.best_target() is None
+    tr = V.Tracks()
+    rounds(tr, *[[obj(350, 0, 0.9, why="reach"), obj(120, 0, 0.6)]] * 3)
+    t = tr.target()
+    assert t and abs(t["x"] - 120) < 1e-6 and t["conf"] == 0.6, t
+    tr = V.Tracks()
+    rounds(tr, *[[obj(350, 0, 0.9, why="reach")]] * 5)
+    assert tr.target() is None
+
+
+def test_a_target_needs_a_few_steady_rounds():
+    tr = V.Tracks(steady=3)
+    rounds(tr, [obj(200, 0)], [obj(201, 1)])
+    assert tr.target() is None
+    rounds(tr, [obj(199, -1)])
+    assert tr.target() and abs(tr.target()["x"] - 200) < 1e-6
+
+
+def test_two_objects_trading_the_top_place_dont_move_the_target():
+    tr = V.Tracks()
+    a, b = (150, -80), (240, 60)
+    rounds(tr, *[[obj(*a, 0.6), obj(*b, 0.5)]] * 3)
+    first = tr.target()["id"]
+    for k in range(10):                                   # b and a swap the top place every round
+        hi, lo = (0.7, 0.4) if k % 2 else (0.4, 0.7)
+        rounds(tr, [obj(*a, hi), obj(*b, lo)])
+        t = tr.target()
+        assert t and t["id"] == first and abs(t["x"] - a[0]) < 1e-6, (k, t)
+
+
+def test_the_target_moves_on_when_it_goes():
+    tr = V.Tracks(keep=2)
+    rounds(tr, *[[obj(150, 0, 0.8), obj(250, 0, 0.5)]] * 3)
+    assert tr.target()["x"] == 150
+    rounds(tr, [obj(250, 0, 0.5)])                         # one missed round: still the target
+    assert tr.target()["x"] == 150
+    rounds(tr, *[[obj(250, 0, 0.5)]] * 3)                  # gone: the other, steady already, takes over
+    assert tr.target() and tr.target()["x"] == 250, tr.target()
+
+
+def test_the_target_moves_on_when_it_cant_be_picked_any_more():
+    tr = V.Tracks()
+    rounds(tr, *[[obj(150, 0, 0.8), obj(250, 0, 0.5)]] * 3)
+    rounds(tr, [obj(150, 0, 0.8, why="arm"), obj(250, 0, 0.5)])     # the arm moved over it
+    assert tr.target()["x"] == 250
+
+
+def test_one_object_with_two_names_is_one_track_called_what_it_is_called_most():
+    tr = V.Tracks()
+    rounds(tr, [obj(200, 0, name="pen")], [obj(203, 1, name="pencil")], [obj(201, 0, name="pencil")])
+    assert len(tr.tracks) == 1 and tr.target()["name"] == "pencil"
+
+
+def test_position_is_the_median_and_jaws_the_axis_mean():
+    tr = V.Tracks()
+    rounds(tr, [obj(200, 0)], [obj(260, 0)])
+    assert len(tr.tracks) == 2                             # 60 mm away is another object
+    tr2 = V.Tracks()
+    rounds(tr2, [obj(200, 0, closing=178)], [obj(215, 0, closing=2)], [obj(202, 0, closing=0)], [obj(201, 0)])
+    g = tr2.target()
+    assert abs(g["x"] - 201.5) < 1e-6, g                   # median of 200, 215, 202, 201
+    assert min(abs(g["closing"] - 0), abs(g["closing"] - 180)) < 1.0, g
+
+
+def test_rounds_it_cant_be_picked_in_dont_count_and_dont_stick():
+    # the arm over it for three rounds (its box and outline full of arm), then clear: not steady yet,
+    # and when it is, nothing seen under the arm is in its position or jaw angle
+    tr = V.Tracks()
+    rounds(tr, *[[obj(x, 0, why="arm", closing=10)] for x in (230, 228, 232)])
+    rounds(tr, [obj(220, 0, closing=80)])
+    assert tr.target() is None
+    rounds(tr, [obj(221, 0, closing=80)], [obj(219, 0, closing=80)])
+    t = tr.target()
+    assert t and abs(t["x"] - 220) < 1e-6 and abs(t["closing"] - 80) < 1e-6, t
+
+
+def test_the_target_can_be_read_while_the_tracks_change():
+    tr = V.Tracks(); stop = [False]; errs = []
+    def writer():
+        k = 0
+        while not stop[0]:
+            k += 1; tr.update([obj(200 + k % 5, 0, closing=k % 180, name="pen" if k % 2 else "pencil")])
+    th = threading.Thread(target=writer); th.start()
+    try:
+        t0 = time.time()
+        while time.time() - t0 < 1.0:
+            try: tr.target()
+            except Exception as e: errs.append(e)
+    finally:
+        stop[0] = True; th.join()
+    assert not errs, errs[:3]
+
+
+def test_mean_axis():
+    assert abs(V.mean_axis([10, 20]) - 15) < 1e-6
+    assert min(V.mean_axis([179, 1]), 180 - V.mean_axis([179, 1])) < 1e-6
+    assert V.mean_axis([]) is None and V.mean_axis([0, 90]) is None
+
+
+def test_weak_detections_follow_nothing():
+    tr = V.Tracks()
+    d = obj(200, 0, why="weak"); tr.update([d])
+    assert d["track"] is None and not tr.tracks
 
 
 # --------------------------------------------------------------------------- the detection thread, end to end
