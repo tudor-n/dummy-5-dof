@@ -181,8 +181,8 @@ class _Hear:
     def __init__(self, **kw):
         self.s = {"dry_run": False, "mode": "wake", "sounds": False, "wake_word": "dummy", "personality": True,
                   "gesture_size": 1.0, "gesture_speed": 120.0, "dance_clap": True}
-        self.s.update(kw); self.gen = 0
-    def sound(self, n): pass
+        self.s.update(kw); self.gen = 0; self.sounds = []
+    def sound(self, n, pitch=1.0, tempo=1.0): self.sounds.append((n, pitch))
     def ptt(self, on): pass
     def cancel_pending(self): self.gen += 1
     def status(self): return {"type": "voice"}

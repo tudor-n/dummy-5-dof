@@ -8,10 +8,12 @@
    python server.py --port COM5 --camera 1 / --no-camera
    Voice tab (hearing.py): pip install faster-whisper nvidia-cublas-cu12
 """
-import argparse, asyncio, collections, copy, json, math, random, re, socket, sys, threading, time
+import argparse, asyncio, collections, copy, json, math, os, random, re, socket, sys, threading, time
 from pathlib import Path
 from aiohttp import web, WSMsgType
 import gestures
+try: import life                                    # his mood and his own moves; without it he behaves as before
+except Exception as e: life = None; print("Life disabled:", e)
 from armlink import WIFI_HOST, WIFI_PORT, open_link, wifi_url   # the arm on WiFi, logged in
 try:
     import serial, serial.tools.list_ports
@@ -322,6 +324,7 @@ class S:
     gesture = None        # the running gesture's token: the control loop steps linearly at gesture_speed meanwhile
     gesture_home = None   # the pose it started from and returns to
     gesture_speed = 120.0
+    life_move = False     # the running gesture was his own idea (life.py), not a command
     gesture_last = ""     # what the last gesture did, for the Personality page
     voice_ptt = 0.0       # push-to-talk deadline while the Voice tab's button is held; the client resends every 100 ms
     slow = 0.0            # deg/s cap while park() comes down onto the desk (0 = the speed slider alone)
@@ -1167,6 +1170,8 @@ async def handle(ws, m):
 VOICE_MSGS = ("voice_set", "voice_ptt", "voice_train", "voice_mics")
 VOICE_PATH = HERE / "voice.json"
 HEAR = None                              # hearing.Hearing, or None when hearing.py could not load
+LIFE = None                              # life.Life (his mood, and his own moves), or None when life.py could not load
+LIFE_PATH = HERE / "life_state.json"
 LOOP = None                              # the server's event loop: spoken commands are handed over to it
 VOICEQ = collections.deque(maxlen=30)    # recent voice events, replayed to a freshly opened page
 _VOICE_BG = set()                        # running voice_event tasks (asyncio keeps only weak references)
@@ -1187,8 +1192,14 @@ def voice_save(s):
 def voice_boot():
     """Make the Hearing object (cheap: nothing heavy loads until voice is on), and start it when
     voice.json says it was on."""
-    global HEAR, LOOP
+    global HEAR, LOOP, LIFE
     LOOP = asyncio.get_running_loop()
+    if life is not None and LIFE is None:       # built even when hearing can't load: the mood is not about the microphone
+        try:
+            LIFE = life.Life()
+            try: LIFE.mood.load(json.loads(LIFE_PATH.read_text()))
+            except (OSError, ValueError): pass
+        except Exception as e: LIFE = None; print("Life disabled:", e)
     try:
         from hearing import Hearing
         try: s = json.loads(VOICE_PATH.read_text())
@@ -1501,7 +1512,9 @@ async def voice_act(cmd, say, arg=None, ev=None):
     if not S.clients: return "refused: no page is open", False
     # a reaction cancels what is running only if it will really move, and never a relax fold
     if cmd in GESTURE_FOR or cmd == "trick":
+        if LIFE is not None: return await life_react(cmd)
         return await voice_gesture(GESTURE_FOR.get(cmd) or random.choice(("nod", "shake", "wave", "bow", "dance")), spoken=True)
+    if LIFE is not None and fn is not None: LIFE.touch()      # any real command is company
     if fn is None: return f"unknown command {cmd!r}", False
     # refused rather than queued: with Live off the target would wait, and the arm would jump when Live goes on
     if "L" in flags and not S.live: return "refused: Live is off", False
@@ -1543,7 +1556,9 @@ async def voice_event(ev):
             ev["result"], ev["ok"] = await voice_act(ev["cmd"], ev["say"], ev.get("arg"), ev)
             # a reaction makes its own sound whether or not the arm could move with it
             snd = REACTION_SOUND.get(ev["cmd"]) if HEAR.s["personality"] else None
-            HEAR.sound(snd or ("ok" if ev["ok"] else "no"))
+            if snd and LIFE is not None and life_mode() != "off":      # his mood is in the beep
+                q = life_quiet(); HEAR.sound(snd, LIFE.mood.pitch(q), LIFE.mood.tempo_mult(q))
+            else: HEAR.sound(snd or ("ok" if ev["ok"] else "no"))
             if ev["ok"] and (ev["cmd"] in STEPS or ev["cmd"] == "again") and not HEAR.s["dry_run"]:
                 HEAR.keep_awake(HEAR.s["awake_window"], AFTER_STEP)    # "up ... up ... left" without the name each time
         log(f'Voice: "{ev.get("text", "")}" -> {ev["say"]}: {ev["result"]}', "ok" if ev["ok"] else "warn")
@@ -1554,7 +1569,8 @@ async def voice_event(ev):
         # command, a puzzled head tilt. Never over a relax fold or another gesture.
         g = "nod" if ev["kind"] == "wake" else "huh"
         ev["result"], ev["ok"] = (f"dry run: would {gestures.VERB[g]}", True) if HEAR.s["dry_run"] \
-            else ("no page is open", False) if not S.clients else await voice_gesture(g)
+            else ("no page is open", False) if not S.clients else \
+            await (life_react("wake" if g == "nod" else g) if LIFE is not None else voice_gesture(g))
     VOICEQ.append(ev)
     await broadcast({"type": "voice_heard", "ev": ev})
 
@@ -1568,6 +1584,29 @@ GESTURE_FOR = {"yes": "nod", "no": "shake", "praise": "dance", "dance": "dance",
 REACTION_SOUND = {"yes": "ok", "no": "nope", "praise": "happy", "dance": "happy", "hello": "hello", "thanks": "bow",
                   "scold": "sad", "trick": "happy"}
 
+# ---- life: the mood behind the reactions (life.py) ----
+def life_mode(): return HEAR.s.get("life_mode", "dozing") if HEAR is not None else "dozing"
+def life_quiet():
+    g = HEAR.s.get if HEAR is not None else (lambda k, d: d)
+    return (int(g("quiet_from", 23)), int(g("quiet_to", 8)))
+
+def life_ctx():
+    """What Life needs to know now. Whether it may move on its own is the server's call (a later task)."""
+    idle = HEAR.s.get("idle_every", 120.0) if HEAR is not None else 120.0
+    return life.Ctx(mode=life_mode(), can_move=False, pose="other", quiet=life_quiet(), idle_every=float(idle))
+
+def life_save():
+    """Write the mood down (atomically). Called after a reaction changed it, never per tick."""
+    if LIFE is None: return
+    tmp = LIFE_PATH.with_suffix(".tmp")
+    try: tmp.write_text(json.dumps(LIFE.mood.dump())); os.replace(tmp, LIFE_PATH)
+    except (OSError, ValueError) as e: log(f"Life: could not save the mood: {e}", "err")
+
+async def life_react(reaction):
+    """A spoken reaction through Life: it feeds the mood and picks the variant, size and tempo."""
+    b = LIFE.react(reaction, life_ctx()); life_save()
+    return await voice_gesture(b.names[0], spoken=True, size=b.size, tempo=b.tempo, frames=b.frames)
+
 def gesture_check():
     """Why no gesture can move the arm now, or ''."""
     if HEAR is not None and not HEAR.s["personality"]: return "personality is off"
@@ -1577,14 +1616,15 @@ def gesture_check():
     if S.limp & 0x0F: return "the arm is relaxed (Start pose or Wake all first)"
     return ""
 
-def plan_gesture(name, home):
+def plan_gesture(name, home, size=1.0, frames=None):
     tip = fk(home, S.cfg)[0][-1]
     floor = (V.table_z(tip[0], tip[1]) if V is not None else 5.0) + gestures.FLOOR_MM
-    size = HEAR.s["gesture_size"] if HEAR is not None else 1.0
+    size = (HEAR.s["gesture_size"] if HEAR is not None else 1.0) * size
     clap = HEAR.s["dance_clap"] if HEAR is not None else True
-    return gestures.plan(name, home, S.cfg["joints"], lambda s: fk(s, S.cfg)[0][-1][2], floor, size, clap), size
+    return gestures.plan(name, home, S.cfg["joints"], lambda s: fk(s, S.cfg)[0][-1][2], floor,
+                         size=size, clap=clap, frames=frames), size
 
-async def voice_gesture(name, spoken=False):
+async def voice_gesture(name, spoken=False, size=1.0, tempo=1.0, frames=None, by_life=False):
     """Plan one gesture and start it as the voice task. Returns (what happened, ok). Everything is
     checked and planned first: what is running is cancelled only if the new gesture will really move.
     A spoken one never interrupts a relax fold (the Try buttons, being manual control, do)."""
@@ -1598,10 +1638,10 @@ async def voice_gesture(name, spoken=False):
     # gesture speed along a path nobody checked. Mid-gesture is fine: it hands over its start pose.
     if not S.gesture and max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) > 1.0: return no(f"didn't {verb}: the arm is still moving")
     home = list(S.gesture_home) if S.gesture and S.gesture_home else list(S.tgt)   # so both end where the first began
-    (steps, scale, why), size = plan_gesture(name, home)
+    (steps, scale, why), size = plan_gesture(name, home, size, frames)
     if steps is None: return no(f"no room to {verb} here ({why})")
     voice_cancel()
-    S.gesture_speed = (HEAR.s["gesture_speed"] if HEAR is not None else 120.0) * gestures.TEMPO.get(name, 1.0)
+    S.gesture_speed = (HEAR.s["gesture_speed"] if HEAR is not None else 120.0) * gestures.TEMPO.get(name, 1.0) * tempo
     # Wake what this gesture moves of roll and gripper (they hold nothing up, and a start pose after a
     # relax never moves them), nothing else; the 360 gripper braked first, so it can't wake up driving.
     used = {i for _, t in steps for i in (4,) if abs(t[i] - home[i]) > 1e-6} | ({5} if steps[0][1][5] is not None else set())
@@ -1612,12 +1652,12 @@ async def voice_gesture(name, spoken=False):
         if S.ser:
             try: S.ser.write(f"R {S.limp}\n".encode())
             except Exception as e: print("serial error:", e)
-    S.voice_task = asyncio.create_task(run_gesture(steps, home))
+    S.voice_task = asyncio.create_task(run_gesture(steps, home, by_life))
     S.gesture_last = gestures.DONE[name] + ("" if scale >= size - 1e-6 else f" (at {round(100 * scale / size)}%: {why or 'tight here'})")
     return S.gesture_last, True
 
-async def run_gesture(steps, home):
-    token = object(); S.gesture, S.gesture_home = token, list(home)
+async def run_gesture(steps, home, by_life=False):
+    token = object(); S.gesture, S.gesture_home, S.life_move = token, list(home), by_life
     grips = any(t[5] is not None for _, t in steps)
     try:
         for secs, tgt in steps:
@@ -1634,7 +1674,7 @@ async def run_gesture(steps, home):
         # The dead-man rule for the 360 gripper, however this ends: braked, like pick_seq. Cancelled
         # (STOP, another command), the arm stays where it is; finished, the last keyframe was home.
         if grips: S.tgt[5] = S.cur[5] = 90.0
-        if S.gesture is token: S.gesture, S.gesture_home = None, None
+        if S.gesture is token: S.gesture, S.gesture_home, S.life_move = None, None, False
 
 async def voice_clip(req):
     try: b = HEAR.clip_wav(int(req.query.get("id", ""))) if HEAR is not None else None

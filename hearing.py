@@ -185,6 +185,10 @@ DEFAULTS = {
     "gesture_speed": 120.0,  # deg/s while gesturing, whatever the speed slider says
     "dance_clap": True,      # the gripper claps in the dance
     "reactions": {},         # your own extra phrases: {"yes" / "no" / "praise" / "hello" / ...: [...]}
+    "life_mode": "dozing",   # off | dozing | awake (life.py: moves on his own, a lasting mood)
+    "idle_every": 120.0,     # s between his own small moves, about (x0.5-1.5)
+    "quiet_from": 23,        # quiet hours: asleep, no moves of his own
+    "quiet_to": 8,
     "pick_confirm": True,    # a spoken pick hovers over what it found and waits for "yes"
 }
 
@@ -667,10 +671,11 @@ class Recognizer:
         return text, nsp, (time.time() - t) * 1000.0
 
 
-def _tone(parts, vol=0.22):
+def _tone(parts, vol=0.22, pitch=1.0, tempo=1.0):
     out = []
     for f, ms in parts:
-        n = int(SR * ms / 1000); t = np.arange(n) / SR
+        f = f * pitch
+        n = int(SR * ms / 1000 / tempo); t = np.arange(n) / SR
         a = np.sin(2 * np.pi * f * t) if f else np.zeros(n)
         ramp = min(n // 4, int(SR * 0.008))
         if ramp: env = np.ones(n); env[:ramp] = np.linspace(0, 1, ramp); env[-ramp:] = np.linspace(1, 0, ramp); a = a * env
@@ -704,10 +709,23 @@ class Sounds:
             data, dur = _tone(parts); p = os.path.join(d, k + ".wav")
             with open(p, "wb") as f: f.write(data)
             self.files[k] = (p, dur)
+        self.dir, self.variants = d, {}
 
-    def play(self, name):
+    def _file(self, name, pitch, tempo):
+        """The plain file, or a pitched / stretched copy of it (made once, then cached)."""
+        pitch, tempo = round(pitch, 2), round(tempo, 2)
+        if pitch == 1.0 and tempo == 1.0: return self.files[name]
+        key = (name, pitch, tempo)
+        if key not in self.variants:
+            data, dur = _tone(SOUNDS[name], pitch=pitch, tempo=tempo)
+            p = os.path.join(self.dir, f"{name}_{pitch}_{tempo}.wav")
+            with open(p, "wb") as f: f.write(data)
+            self.variants[key] = (p, dur)
+        return self.variants[key]
+
+    def play(self, name, pitch=1.0, tempo=1.0):
         """Starts the sound and returns its length in seconds (0 if it could not play)."""
-        p, dur = self.files[name]
+        p, dur = self._file(name, pitch, tempo)
         try:
             if self.player: subprocess.Popen([self.player, p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             elif sys.platform == "win32":
@@ -776,6 +794,11 @@ class Hearing:
         elif key in ("gesture_size", "gesture_speed"):
             lo, hi = {"gesture_size": (0.5, 1.5), "gesture_speed": (60.0, 180.0)}[key]
             s[key] = round(max(lo, min(hi, float(value))), 2)
+        elif key == "life_mode":
+            if value not in ("off", "dozing", "awake"): return f"unknown life mode {value!r}"
+            s[key] = value
+        elif key == "idle_every": s[key] = round(max(30.0, min(600.0, float(value))), 1)
+        elif key in ("quiet_from", "quiet_to"): s[key] = max(0, min(23, int(value)))
         elif key in ("dry_run", "sounds", "personality", "dance_clap", "pick_confirm"): s[key] = bool(value)
         elif key == "forget":       # a learned alias: ["wake", text] or [command, text]
             kind, text = value
@@ -822,9 +845,9 @@ class Hearing:
         if on and not self._run: return
         self.ptt_on = self._ptt_want = bool(on)
 
-    def sound(self, name):
+    def sound(self, name, pitch=1.0, tempo=1.0):
         if self.s["sounds"] and self.sounds is not None and not self.ptt_on:
-            self.mute_until = max(self.mute_until, time.time() + self.sounds.play(name) + 0.15)
+            self.mute_until = max(self.mute_until, time.time() + self.sounds.play(name, pitch, tempo) + 0.15)
 
     def _capture(self):
         vad, mic, err_t, crash_t = None, None, 0.0, 0.0
