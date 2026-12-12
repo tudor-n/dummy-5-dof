@@ -2,9 +2,10 @@
 
 Run with:  python test_vision_store.py        (or: pytest test_vision_store.py)
 """
-import json, tempfile
+import json, os, tempfile, threading
 from pathlib import Path
 
+import vision
 from vision import Vision
 
 CARTESIAN = {"note": "hand-measured", "datum_mm": 33.2, "along_mm": {"0": 101.0}}
@@ -56,6 +57,30 @@ def test_no_file_saves_without_extras():
     with tempfile.TemporaryDirectory() as d:
         fresh(d).save()
         assert set(read(d)) == set(Vision.KNOWN)
+
+
+def test_two_threads_saving_at_once_both_succeed():
+    """The auto-exposure thread and the server may save at the same moment. Here a second thread
+    saves between the first one's write and its rename: with one shared temporary name, that
+    rename found the file already gone (FileNotFoundError)."""
+    with tempfile.TemporaryDirectory() as d:
+        write(d, {"settings": {"hover": 120.0}})
+        a, b = fresh(d), fresh(d)
+        real, errs = os.replace, []
+        def other():
+            try: b.set_setting("hover", 90.0)
+            except Exception as e: errs.append(e)
+        def replace(src, dst):
+            if not errs and threading.current_thread() is threading.main_thread() and not getattr(replace, "done", False):
+                replace.done = True
+                t = threading.Thread(target=other); t.start(); t.join()
+            return real(src, dst)
+        vision.os.replace = replace
+        try: a.set_setting("hover", 100.0)
+        finally: vision.os.replace = real
+        assert not errs, errs
+        assert read(d)["settings"]["hover"] == 100.0           # the last rename wins, whole
+        assert sorted(p.name for p in Path(d).iterdir()) == ["vision.json"]
 
 
 def main():
