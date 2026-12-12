@@ -299,6 +299,24 @@ def test_sleep_parks_and_goes_limp():
     _run(go, live=True, limp=0)
 
 
+def test_a_relax_waits_for_the_last_fraction_of_a_degree():
+    # settle() calls < 0.8 degrees "there": going limp then, the control loop's last easing steps
+    # moved a joint by more than the firmware's "moved: wake it" threshold, and one joint woke up
+    # again a tick later (caught in Appy's end-to-end test: limp, then a joint engaged, power left on)
+    async def go(c):
+        real = sv.park
+        async def almost():                                            # the fold ends 0.6 degrees short
+            rest = sv.rest_servos()[0]
+            S.tgt[:4] = list(rest); S.cur[:4] = list(rest); S.cur[1] = rest[1] + 0.6
+            return True
+        sv.park = almost
+        try: await sv.voice_relax(appy=True)
+        finally: sv.park = real
+        await asyncio.sleep(0.5)
+        assert S.limp == 0x3F, f"a joint woke up again after the relax: {S.limp:#x}"
+    _run(go, live=True, limp=0)
+
+
 def test_live_off_by_hand_is_an_event_and_locks_appy_out():
     async def go(c):
         await asyncio.sleep(0.1)                                     # the control loop has seen Live on

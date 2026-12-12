@@ -615,6 +615,18 @@ async def settle(timeout=15.0):
     log(f"arm did not settle within {timeout:.0f}s", "warn")
     return False
 
+async def still(timeout=2.0):
+    """Until the arm has stopped: every joint within 0.1 degree of its target (the control loop then
+    leaves it be), and one more tick, so its last step went out. settle() calls < 0.8 degrees "there";
+    going limp before this, the last easing steps would move a joint past the firmware's "moved: wake
+    it" threshold, and it would engage again."""
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if not S.live: return False
+        if max(abs(S.tgt[i] - S.cur[i]) for i in range(6)) <= 0.1: await asyncio.sleep(0.06); return True
+        await asyncio.sleep(0.02)
+    return False
+
 async def park():
     """Fold to the rest pose: straight up first if the tool is lower than the spot above the rest pose,
     over to that spot, then straight down onto the desk at REST_DESCENT_DPS. True once it is there."""
@@ -1528,7 +1540,7 @@ async def voice_relax(appy=False):
     STOP, any manual control or another spoken command cancels it while it folds. appy: Appy asked
     (DUMMY's own voice being off or in dry run doesn't stop it then: Appy isn't his ear)."""
     try:
-        arrived = await park(); rest = rest_servos()[0]
+        arrived = await park() and await still(); rest = rest_servos()[0]
         # Anything can happen during a fold (follow, a reconnect, Live off). Go limp only if the arm
         # is still headed for, and at, exactly the rest pose it was sent to.
         why = ("Live is off" if not S.live else "follow is on" if S.follow
