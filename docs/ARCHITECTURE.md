@@ -74,6 +74,13 @@ the last 40 mm above the table go at 25 °/s. At the bottom it waits `pick_settl
 closing: `arrive()` only knows the commanded position, and the servos trail it, more so loaded,
 so without the wait the jaws could close while the arm was still coming down.
 
+**Did it really pick it up?** With Detect on and a named object, the pick brakes the jaws after the
+lift and watches three fresh detection rounds (`verify_grasp()`). If the object is still seen within
+40 mm of where it was in most of them, the pick missed: it logs PICK MISSED, holds nothing, and tries
+again from where the camera sees it now, `pick_retries` times (default 1), before giving up. A clear
+spot only means the camera no longer sees it there: the arm can hide a missed object from the
+camera, so "PICK check" is a good sign, not proof. A click pick (no name) or Detect off skips the check.
+
 | Action | Does |
 |---|---|
 | hand-over (`handover`; the Camera tab's Bring here; "bring it to me") | carries it to `handover_x/y/z/pitch` in `vision.json` (310, 30, 240, −15: toward the operator, up, a little to their right) and waits; the Open button or "let go" releases it |

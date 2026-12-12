@@ -86,11 +86,20 @@ class _Ser:
     def write(self, b): self.sent.append(b.decode().strip())
 
 
-def fake_vision(**kw):
-    return types.SimpleNamespace(
-        s=settings(**kw), roll={"zero": 168.6, "sign": -1},
-        table_z=lambda x, y: TABLE_Z, pose_health=lambda: (True, "ok"),
-        tip_cur=None, tip_tgt=None, jaw_deg=None, dets=[], detect_on=False, track=[])
+class FakeVision:
+    """What the pick sequences read from vision.Vision, without a camera."""
+    near = vision.Vision.near
+
+    def __init__(self, **kw):
+        self.s = settings(**kw); self.roll = {"zero": 168.6, "sign": -1}
+        self.tip_cur = self.tip_tgt = self.jaw_deg = None
+        self.dets, self.dets_t, self.detect_on, self.track = [], 0.0, True, []
+
+    def table_z(self, x, y): return TABLE_Z
+    def pose_health(self): return True, "ok"
+
+
+def fake_vision(**kw): return FakeVision(**kw)
 
 
 def _run(scenario, **kw):
@@ -214,6 +223,98 @@ def test_put_back_carries_it_over_where_it_came_from_first():
         low = [p for p, _ in samples if p[2] < lo + 1.5]
         assert low and all(math.hypot(p[0] - x, p[1] - y) < 2.0 for p in low)
     _run(go)
+
+
+# --------------------------------------------------------------------------- did it really pick it up?
+
+class _Table:
+    """A fake object and the detector watching it. The object leaves the table when the jaws close
+    on it (within 5 mm, at the bottom), unless `slips` says that grasp fails; a failed grasp nudges
+    it by `nudge` mm. Runs as a task, refreshing V.dets every 50 ms while Detect is on."""
+    def __init__(self, x, y, slips=0, nudge=(0.0, 0.0)):
+        self.x, self.y, self.on_table, self.slips, self.nudge, self.closes = x, y, True, slips, nudge, 0
+
+    async def run(self):
+        was = False
+        while True:
+            closing = S.cur[5] == sv.V.s["grip_close"]
+            if closing and not was and self.on_table:
+                px, py, pz = tool(S.cur)
+                if math.hypot(px - self.x, py - self.y) < 5.0 and pz < 0.0:
+                    self.closes += 1
+                    if self.slips: self.slips -= 1; self.x += self.nudge[0]; self.y += self.nudge[1]
+                    else: self.on_table = False
+            was = closing
+            V = sv.V
+            if V.detect_on:
+                V.dets = ([{"name": "pliers", "conf": 0.9, "x": self.x, "y": self.y, "closing": 30.0}]
+                          if self.on_table else [])
+                V.dets_t = time.time()
+            await asyncio.sleep(0.05)
+
+
+def _pick_on(table, **kw):
+    async def go(samples):
+        t = asyncio.create_task(table.run())
+        try:
+            assert sv.start_pick(table.x, table.y, 30.0, "pliers"); await _finish()
+        finally: t.cancel()
+    return _run(go, **kw)
+
+
+def test_a_good_pick_is_checked_and_holds_it():
+    table = _Table(200.0, 30.0)
+    logs = _pick_on(table)
+    assert not table.on_table and table.closes == 1
+    assert any("PICK check" in m for _, m in logs) and not any("MISSED" in m for _, m in logs), logs
+    assert any("PICK finished" in m for _, m in logs)
+
+
+def test_a_miss_is_seen_and_the_pick_tries_again_where_it_is_now():
+    table = _Table(200.0, 30.0, slips=1, nudge=(18.0, -6.0))
+    held = {}
+    async def go(samples):
+        t = asyncio.create_task(table.run())
+        try:
+            assert sv.start_pick(200.0, 30.0, 30.0, "pliers"); await _finish(); held.update(S.held or {})
+        finally: t.cancel()
+    logs = _run(go)
+    assert table.closes == 2 and not table.on_table, (table.closes, table.on_table)
+    starts = [m for _, m in logs if m.startswith("PICK start")]
+    assert len(starts) == 2 and "(218.0, 24.0)" in starts[1], starts
+    assert sum("PICK MISSED" in m for _, m in logs) == 1
+    assert held == {"x": 218.0, "y": 24.0, "name": "pliers"}, held
+
+
+def test_it_gives_up_after_pick_retries_and_holds_nothing():
+    table = _Table(200.0, 30.0, slips=99)
+    seen = {}
+    async def go(samples):
+        t = asyncio.create_task(table.run())
+        try:
+            assert sv.start_pick(200.0, 30.0, 30.0, "pliers"); await _finish()
+            seen.update(held=S.held, grip=(S.cur[5], S.tgt[5]))
+        finally: t.cancel()
+    logs = _run(go, pick_retries=1)
+    assert table.closes == 2 and table.on_table
+    assert seen == {"held": None, "grip": (90.0, 90.0)}, seen
+    assert any("PICK gave up" in m for _, m in logs) and not any("PICK finished" in m for _, m in logs), logs
+
+
+def test_no_retries_means_one_try():
+    table = _Table(200.0, 30.0, slips=99)
+    logs = _pick_on(table, pick_retries=0)
+    assert table.closes == 1 and any("PICK gave up" in m for _, m in logs)
+
+
+def test_with_detect_off_there_is_nothing_to_check_and_it_holds_it():
+    table = _Table(200.0, 30.0, slips=99)
+    async def go(samples):
+        sv.V.detect_on = False
+        assert sv.start_pick(200.0, 30.0, None, "pliers"); await _finish()
+        assert S.held and S.held["name"] == "pliers"
+    logs = _run(go)
+    assert not any("PICK check" in m or "MISSED" in m for _, m in logs)
 
 
 # ------------------------------------------------------------------------------- runner

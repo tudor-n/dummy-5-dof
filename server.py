@@ -603,42 +603,76 @@ async def place_seq(back=False):
     except Exception as e: log(f"{what} crashed: {e}", "err")
     finally: S.tgt[5] = S.cur[5] = 90.0
 
+VERIFY_MM = 40.0       # a detection this close to where the object was means the pick left it there
+VERIFY_ROUNDS = 3      # fresh detection rounds looked at after the lift
+VERIFY_S = 4.0         # ...within this long
+
+async def verify_grasp(x, y, name, since):
+    """After the lift: "missed" when the camera still sees `name` where it was picked from in most of
+    VERIFY_ROUNDS fresh detection rounds (taken after `since`), "held" when it mostly doesn't, None when
+    it can't tell (Detect off, nothing named, no fresh rounds). "held" means only that the spot is clear:
+    the arm can hide it from the camera, so a miss under the arm reads as held."""
+    if V is None or not name or not V.detect_on: return None
+    n = seen = 0; last = since; t0 = time.time()
+    while n < VERIFY_ROUNDS and time.time() - t0 < VERIFY_S:
+        if V.dets_t > last and V.detect_on:
+            last = V.dets_t; n += 1
+            if V.near(x, y, VERIFY_MM, name) is not None: seen += 1
+        await asyncio.sleep(0.03)
+    if not n: return None
+    return "missed" if seen * 2 > n else "held"
+
 async def pick_seq(x, y, closing, name="", bring=False):
     s = V.s; drove = False
     try:
         if not S.live: log("Pick refused: Live is OFF, the arm would not move.", "err"); return
-        tz = V.table_z(x, y)
-        want_g = tz + s["z_grasp_offset"]; grasp = max(s["z_floor"], want_g); hover = tz + s["hover"]
-        log(f"PICK start: object ({x:.1f}, {y:.1f}), table z {tz:.1f} -> hover z {hover:.0f}, grasp z {grasp:.1f}")
-        if grasp != want_g:
-            log(f"grasp z would be {want_g:.1f} (table {tz:.1f} {s['z_grasp_offset']:+.1f}) but z_floor is "
-                f"{s['z_floor']:.1f}, so the tip goes to {grasp:.1f} instead. While this keeps firing, "
-                f"z_grasp_offset has NO EFFECT - z_floor is setting the grasp depth on its own, and "
-                f"adjusting z_grasp_offset will change nothing. Lower z_floor to hand control back.", "warn")
-        roll = S.tgt[4]
-        if closing is not None:
-            az = math.degrees(math.atan2(y, x)); roll = world_to_servo_roll(closing, az)
-            log(f"roll: jaws should close along {closing:.0f} deg (table), arm azimuth {az:.0f} deg -> roll servo {roll:.0f}")
-        # the whole way down is solved before anything moves: a pick that can't finish doesn't start
-        path = vertical_path(x, y, grasp, hover, s["pick_pitch"], roll)
-        if path is None:
-            log("PICK refused: the tool can't go straight down onto that spot from hover. Try moving the object "
-                "nearer the middle of the reach, or a lower hover or a different pick pitch.", "err"); return
-        grip_now(s["grip_open"]); drove = True; S.tgt[4] = roll
-        await asyncio.sleep(0.8)
-        S.tgt[:4] = list(path[-1][2])
-        log(f"hover: over ({x:.1f}, {y:.1f}) at z {hover:.0f}, tool pitch {path[-1][1]:.0f}")
-        if not await arrive(): log("PICK stopped before it got over the object", "warn"); return
-        log(path_log("descend", path, True))
-        if not await run_path(path[::-1], tz): log("PICK stopped on the way down", "warn"); return
-        # arrive() knows where the arm was told to be, not where it is: the servos lag the command,
-        # so give them pick_settle to really get down before the jaws close
-        await asyncio.sleep(max(0.0, float(s.get("pick_settle", 0.5))))
-        if not S.live: log("PICK stopped at the bottom", "warn"); return
-        grip_now(s["grip_close"]); log("closing gripper"); await asyncio.sleep(1.5)
-        S.held = {"x": x, "y": y, "name": name}
-        log(path_log("lift", path, False))
-        if not await run_path(path, tz): log("PICK stopped on the way up", "warn"); return
+        tries = 1 + max(0, int(s.get("pick_retries", 1)))
+        for attempt in range(1, tries + 1):
+            tz = V.table_z(x, y)
+            want_g = tz + s["z_grasp_offset"]; grasp = max(s["z_floor"], want_g); hover = tz + s["hover"]
+            log(f"PICK start: object ({x:.1f}, {y:.1f}), table z {tz:.1f} -> hover z {hover:.0f}, grasp z {grasp:.1f}"
+                + (f" (try {attempt} of {tries})" if attempt > 1 else ""))
+            if grasp != want_g:
+                log(f"grasp z would be {want_g:.1f} (table {tz:.1f} {s['z_grasp_offset']:+.1f}) but z_floor is "
+                    f"{s['z_floor']:.1f}, so the tip goes to {grasp:.1f} instead. While this keeps firing, "
+                    f"z_grasp_offset has NO EFFECT - z_floor is setting the grasp depth on its own, and "
+                    f"adjusting z_grasp_offset will change nothing. Lower z_floor to hand control back.", "warn")
+            roll = S.tgt[4]
+            if closing is not None:
+                az = math.degrees(math.atan2(y, x)); roll = world_to_servo_roll(closing, az)
+                log(f"roll: jaws should close along {closing:.0f} deg (table), arm azimuth {az:.0f} deg -> roll servo {roll:.0f}")
+            # the whole way down is solved before anything moves: a pick that can't finish doesn't start
+            path = vertical_path(x, y, grasp, hover, s["pick_pitch"], roll)
+            if path is None:
+                log("PICK refused: the tool can't go straight down onto that spot from hover. Try moving the object "
+                    "nearer the middle of the reach, or a lower hover or a different pick pitch.", "err"); return
+            grip_now(s["grip_open"]); drove = True; S.tgt[4] = roll
+            await asyncio.sleep(0.8)
+            S.tgt[:4] = list(path[-1][2])
+            log(f"hover: over ({x:.1f}, {y:.1f}) at z {hover:.0f}, tool pitch {path[-1][1]:.0f}")
+            if not await arrive(): log("PICK stopped before it got over the object", "warn"); return
+            log(path_log("descend", path, True))
+            if not await run_path(path[::-1], tz): log("PICK stopped on the way down", "warn"); return
+            # arrive() knows where the arm was told to be, not where it is: the servos lag the command,
+            # so give them pick_settle to really get down before the jaws close
+            await asyncio.sleep(max(0.0, float(s.get("pick_settle", 0.5))))
+            if not S.live: log("PICK stopped at the bottom", "warn"); return
+            grip_now(s["grip_close"]); log("closing gripper"); await asyncio.sleep(1.5)
+            S.held = {"x": x, "y": y, "name": name}
+            log(path_log("lift", path, False))
+            if not await run_path(path, tz): log("PICK stopped on the way up", "warn"); return
+            S.tgt[5] = S.cur[5] = 90.0                 # braked while the camera looks: the gear train holds it
+            verdict = await verify_grasp(x, y, name, time.time())
+            if verdict != "missed":
+                if verdict == "held": log(f"PICK check: the {name} is no longer on the table", "ok")
+                break
+            S.held = None
+            d = V.near(x, y, VERIFY_MM, name)
+            log(f"PICK MISSED: the {name} is still on the table" + (f", at ({d['x']:.1f}, {d['y']:.1f})" if d else ""), "err")
+            if attempt == tries or d is None:
+                log("PICK gave up: nothing is held. Check the jaw angle and the grasp height (Camera > Setup).", "err")
+                return
+            x, y, closing = d["x"], d["y"], d["closing"]
         if not bring: log("PICK finished: holding it above where it was (bring it to me, put it down, put it back)", "ok")
         elif await carry(*handover_point(), "hand-over"): log("PICK finished: here you go, say let go or hold Open", "ok")
         else: log("PICK finished, holding it above where it was: the hand-over point can't be reached exactly", "warn")
