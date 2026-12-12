@@ -4,7 +4,7 @@ Run with:  python test_detect.py        (or: pytest test_detect.py)
 
 These check what vision.py does with the boxes YOLO-World returns.
 """
-import sys, threading, time, types
+import math, sys, threading, time, types
 
 import cv2, numpy as np
 
@@ -246,7 +246,7 @@ def box_at(vis, x, y, half=40, z=5.0):
 
 def run_detect(vis, boxes, prompts=("pen",), secs=0.6):
     saved = sys.modules.get("ultralytics")
-    sys.modules["ultralytics"] = types.SimpleNamespace(YOLOWorld=_Model)
+    sys.modules["ultralytics"] = types.SimpleNamespace(YOLOWorld=_Model)     # no SAM: the box-axis fallback
     _Model.BOXES = boxes
     vis.prompts = list(prompts); vis.detect_on = True; vis.running = True
     t = threading.Thread(target=vis._detect_loop, daemon=True); t.start()
@@ -277,6 +277,93 @@ def test_the_detection_thread_marks_what_cant_be_picked():
     vis._publish(vis.frame, [], None)                      # draws them all without raising
     st = vis.status()
     assert all(d["why"] != "weak" for d in st["dets"]), st["dets"]
+
+
+# --------------------------------------------------------------------------- outlines laid onto the table
+
+def table_rect(vis, cx, cy, length, width, axis_deg):
+    """A mask of a flat length x width rectangle lying on the table at (cx, cy), long axis at axis_deg."""
+    a = math.radians(axis_deg); ux, uy = math.cos(a), math.sin(a)
+    z = vis.table_z(cx, cy) + vis.s["object_z"]
+    corners = [[cx + sl * ux * length / 2 - sw * uy * width / 2, cy + sl * uy * length / 2 + sw * ux * width / 2, z]
+               for sl, sw in ((1, 1), (1, -1), (-1, -1), (-1, 1))]
+    m = np.zeros(vis.frame.shape[:2], np.uint8)
+    cv2.fillPoly(m, [np.round(vis.project(corners)).astype(np.int32)], 255)
+    return m
+
+
+def axis_diff(a, b): return abs((a - b + 90.0) % 180.0 - 90.0)
+
+
+def test_footprint_finds_the_centre_angle_and_width_on_the_table():
+    vis = scene()
+    for cx, cy, axis in ((200, 0, 0), (170, -90, 35), (240, 80, 120), (150, 120, 90)):
+        fp = vis._footprint(table_rect(vis, cx, cy, 150, 30, axis))
+        assert fp, (cx, cy)
+        assert math.hypot(fp["x"] - cx, fp["y"] - cy) < 1.5, (cx, cy, fp["x"], fp["y"])
+        assert axis_diff(fp["closing"], axis + 90) < 1.5, (axis, fp["closing"])          # jaws across it
+        assert abs(fp["width"] - 30) < 3 and abs(fp["length"] - 150) < 3, (fp["width"], fp["length"])
+
+
+def test_the_grasp_is_on_the_object_even_when_its_centre_is_not():
+    # an L (like open pliers, a V): its centroid (172.5, 25) lies in the corner, off the object, and so
+    # does its box centre; the grasp moves to the nearest solid part instead
+    vis = scene()
+    m = cv2.bitwise_or(table_rect(vis, 200, 0, 120, 20, 0), table_rect(vis, 145, 50, 120, 20, 90))
+    fp = vis._footprint(m)
+    u, v = vis.project([[fp["x"], fp["y"], vis.table_z(fp["x"], fp["y"]) + vis.s["object_z"]]])[0]
+    assert m[int(round(v)), int(round(u))], ("grasp off the object", fp["x"], fp["y"])
+    assert math.hypot(fp["x"] - 172.5, fp["y"] - 25) < 35, (fp["x"], fp["y"])
+    assert abs(fp["width"] - 20) < 4, fp["width"]                 # across one bar, not the whole L
+    ys, xs = np.nonzero(m)
+    bu, bv = (xs.min() + xs.max()) / 2, (ys.min() + ys.max()) / 2
+    assert not m[int(bv), int(bu)], "the test needs a box centre that is off the object"
+
+
+def test_a_round_object_has_no_jaw_angle():
+    vis = scene()
+    m = np.zeros(vis.frame.shape[:2], np.uint8)
+    z = vis.table_z(200, 0) + vis.s["object_z"]
+    ring = [[200 + 25 * math.cos(t), 25 * math.sin(t), z] for t in np.linspace(0, 2 * math.pi, 60, endpoint=False)]
+    cv2.fillPoly(m, [np.round(vis.project(ring)).astype(np.int32)], 255)
+    fp = vis._footprint(m)
+    assert fp["closing"] is None and math.hypot(fp["x"] - 200, fp["y"]) < 1.5 and abs(fp["width"] - 50) < 4, fp
+
+
+def test_footprint_of_nothing():
+    vis = scene()
+    assert vis._footprint(np.zeros(vis.frame.shape[:2], np.uint8)) is None
+
+
+class _Sam:
+    """Stands in for MobileSAM: returns MASKS whatever it is asked."""
+    MASKS = []
+    def __init__(self, *a, **k): pass
+    def predict(self, frame, bboxes=None, **kw):
+        data = np.array([m.astype(np.float32) / 255 for m in self.MASKS])
+        return [types.SimpleNamespace(masks=types.SimpleNamespace(data=types.SimpleNamespace(cpu=lambda: types.SimpleNamespace(numpy=lambda: data))))]
+
+
+def test_the_detection_thread_uses_the_outline():
+    vis = scene()
+    m = table_rect(vis, 180, -60, 140, 25, 30)
+    ys, xs = np.nonzero(m)
+    _Sam.MASKS = [m]
+    saved = sys.modules.get("ultralytics")
+    sys.modules["ultralytics"] = types.SimpleNamespace(YOLOWorld=_Model, SAM=_Sam)
+    _Model.BOXES = [((xs.min() - 5, ys.min() - 5, xs.max() + 5, ys.max() + 5), 0.7, 0)]
+    vis.prompts = ["pliers"]; vis.detect_on = True; vis.running = True
+    t = threading.Thread(target=vis._detect_loop, daemon=True); t.start()
+    try: time.sleep(0.6)
+    finally:
+        vis.running = False; t.join(2)
+        if saved is None: sys.modules.pop("ultralytics", None)
+        else: sys.modules["ultralytics"] = saved
+    d = vis.dets[0]
+    assert math.hypot(d["x"] - 180, d["y"] + 60) < 1.5 and axis_diff(d["closing"], 120) < 1.5, d
+    assert abs(d["width"] - 25) < 3 and d["outline"] is not None
+    vis._publish(vis.frame, [], None)
+    assert vis.status()["dets"][0]["width"]
 
 
 def main():
