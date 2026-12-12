@@ -1,0 +1,378 @@
+"""Offline tests for the /appy API (Appy, the desk assistant, driving DUMMY) - no arm, camera or mic.
+
+Run with:  python test_appy_link.py        (or: pytest test_appy_link.py)
+
+The first half checks appy_link.py on its own. The second half runs server.py's /appy endpoints
+through aiohttp's test client, against the real 50 Hz control loop with a fake serial port.
+"""
+import asyncio, contextlib, copy, io, json
+
+import appy_link as A
+
+
+class Clock:
+    def __init__(self, t=1000.0): self.t = t
+    def __call__(self): return self.t
+
+
+# --------------------------------------------------------------------------- appy_link on its own
+
+def test_alive_window():
+    c = Clock(); L = A.Link(c)
+    assert not L.alive()
+    L.seen("focus"); assert L.alive() and L.mode == "focus"
+    c.t += A.APPY_ALIVE_S; assert L.alive()
+    c.t += 0.1; assert not L.alive() and not L.routing()
+    L.seen("nonsense"); assert L.mode == "focus"           # an unknown mode keeps the last one
+
+
+def test_events_since():
+    L = A.Link(Clock())
+    a = L.push("live", on=True); b = L.push("heard", text="hello")
+    assert [e["seq"] for e in L.events_since(0)] == [a["seq"], b["seq"]]
+    assert L.events_since(a["seq"]) == [b] and L.events_since(b["seq"]) == []
+
+
+def test_wait_returns_at_once_with_news_and_after_the_timeout_without():
+    L = A.Link(Clock())
+    L.push("live", on=True)
+    assert len(asyncio.run(L.wait(0, 5))) == 1
+    assert asyncio.run(L.wait(1, 0.2)) == []
+
+
+def test_duplicate_command_dropped():
+    c = Clock(); L = A.Link(c)
+    assert not L.duplicate("up", None, "dummy", c.t)
+    assert L.duplicate("up", None, "appy", c.t + 1.0)                  # the other ear, 1 s later: the same thing said
+    assert not L.duplicate("up", None, "dummy", c.t + 2.0)             # the next "up" is a new one...
+    assert L.duplicate("up", None, "appy", c.t + 2.5)                  # ...heard by both ears too
+    assert not L.duplicate("up", None, "dummy", c.t + 10)
+    assert not L.duplicate("up", None, "appy", c.t + 10 + A.DEDUPE_S + 0.1)    # too late: said again
+    assert not L.duplicate("left", None, "dummy", c.t + 20)
+    assert not L.duplicate("left", None, "dummy", c.t + 20.5)          # the same ear twice: said twice
+    assert not L.duplicate("up", {"n": 3, "unit": "cm"}, "dummy", c.t + 30)
+    assert not L.duplicate("up", {"n": 5, "unit": "cm"}, "appy", c.t + 30.5)   # another amount: another command
+
+
+def test_ear_decision_table():
+    stop = {"kind": "command", "cmd": "stop", "text": "dummy stop", "wake": True}
+    up = {"kind": "command", "cmd": "up", "text": "dummy up", "wake": True}
+    chat = {"kind": "nowake", "text": "appy what's the weather"}
+    bare = {"kind": "wake", "text": "dummy", "wake": True}
+    empty = {"kind": "empty", "text": ""}
+    for mode in ("banter", "focus"):
+        assert A.ear_decision(stop, mode, True) == "act"               # stop never waits for anyone
+        assert A.ear_decision(up, mode, False) == "act"                # no Appy: as it always was
+        assert A.ear_decision(chat, mode, False) == "act"
+        assert A.ear_decision(empty, mode, True) == "act"
+    assert A.ear_decision(up, "banter", True) == "forward"             # banter: Appy routes everything
+    assert A.ear_decision(chat, "banter", True) == "forward"
+    assert A.ear_decision(bare, "banter", True) == "forward"
+    assert A.ear_decision(up, "focus", True) == "act"                  # focus: his own name, he answers
+    assert A.ear_decision(bare, "focus", True) == "act"
+    assert A.ear_decision(chat, "focus", True) == "forward"            # not for him: maybe for Appy or fifi
+
+
+def test_job_outcome_last_log_line():
+    L = A.Link(Clock())
+    j = L.new_job("pick")
+    L.job_log("info", "PICK start: object (1, 2)")                     # info says nothing about how it went
+    L.job_log("err", "camera pose UNHEALTHY: camera pose unreliable")  # nor does the camera's health
+    L.job_log("ok", "PICK finished: holding it above where it was")
+    assert L.outcome(j) == ("PICK finished: holding it above where it was", "ok")
+    ev = L.finish(j, True, held="pliers")
+    assert ev["kind"] == "done" and ev["id"] == j and ev["ok"] and ev["result"].startswith("PICK finished") and ev["held"] == "pliers"
+    assert L.finish(j, True) is None                                   # once only
+    k = L.new_job("pick")
+    ev = L.finish(k, False, "refused: Live is off")
+    assert ev["result"] == "refused: Live is off" and not ev["ok"]
+
+
+# --------------------------------------------------------------------------- the server's /appy endpoints
+
+import server as sv
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+
+S = sv.S
+START = list(sv.START_POSE)
+
+
+class _Ser:
+    def __init__(self): self.sent = []
+    def write(self, b): self.sent.append(b.decode().strip())
+
+
+class _Page:
+    async def send_json(self, m): pass
+
+
+class _Hear:
+    """Hearing without a mic: the real matcher, and the settings the voice code reads."""
+    def __init__(self, **kw):
+        from hearing import Matcher
+        self.s = {"dry_run": False, "mode": "wake", "sounds": False, "wake_word": "dummy", "personality": True,
+                  "gesture_size": 1.0, "gesture_speed": 240.0, "dance_clap": True, "pick_confirm": True,
+                  "awake_window": 6.0}
+        self.s.update(kw); self.gen = 0; self.sounds = []
+        self.matcher = Matcher("dummy")
+    def sound(self, n): self.sounds.append(n)
+    def ptt(self, on): pass
+    def keep_awake(self, secs, only=None): pass
+    def cancel_pending(self): self.gen += 1
+    def status(self): return {"type": "voice"}
+    def catalog(self): return []
+
+
+def _run(scenario, page=True, live=False, limp=0x3F, **hear):
+    keep = ("ser", "live", "speed", "clients", "follow", "cur", "tgt", "limp", "pick_task", "voice_task", "gesture",
+            "gesture_home", "held", "voice_ask", "engaged")
+    saved = {k: copy.copy(getattr(S, k)) for k in keep}; saved_g = (sv.HEAR, sv.V, sv.APPY)
+
+    async def main():
+        sv.HEAR = _Hear(**hear); sv.APPY = A.Link()
+        S.ser, S.live, S.speed, S.follow, S.limp = _Ser(), live, 120.0, False, limp
+        S.clients = {_Page()} if page else set()
+        S.cur, S.tgt, S.pick_task, S.voice_task, S.gesture, S.held, S.voice_ask = list(START), list(START), None, None, None, None, None
+        loop = asyncio.create_task(sv.control_loop())
+        app = web.Application(); sv.add_appy_routes(app)
+        client = TestClient(TestServer(app)); await client.start_server()
+        try: await scenario(client)
+        finally: await client.close(); loop.cancel()
+
+    try:
+        with contextlib.redirect_stdout(io.StringIO()): asyncio.run(main())
+    finally:
+        for k, v in saved.items(): setattr(S, k, v)
+        sv.HEAR, sv.V, sv.APPY = saved_g
+
+
+async def _get(c, path): r = await c.get(path); assert r.status == 200, (path, r.status); return await r.json()
+async def _post(c, path, body=None): r = await c.post(path, json=body or {}); assert r.status == 200, (path, r.status); return await r.json()
+
+
+async def _done_event(c, job, secs=20.0):
+    since, t0 = 0, asyncio.get_running_loop().time()
+    while asyncio.get_running_loop().time() - t0 < secs:
+        for e in (await _get(c, f"/appy/events?since={since}&mode=banter&wait=1"))["events"]:
+            since = max(since, e["seq"])
+            if e["kind"] == "done" and e["id"] == job: return e
+    raise AssertionError(f"job {job} never finished")
+
+
+def test_state_shape():
+    async def go(c):
+        st = await _get(c, "/appy/state")
+        for k in ("live", "awake", "arm", "page_open", "busy", "held", "voice_mode", "moving"):
+            assert k in st, k
+        assert st["live"] is False and st["awake"] is False and st["limp"] is True and st["page_open"] is True
+        assert st["arm"] == "sim"
+    _run(go)
+
+
+def test_appy_is_never_a_client():
+    async def go(c):
+        n = len(S.clients)
+        await _get(c, "/appy/state"); await _get(c, "/appy/events?since=0&wait=0")
+        await _post(c, "/appy/say", {"text": "where are you"})
+        assert len(S.clients) == n
+    _run(go)
+    async def nobody(c):
+        r = await _post(c, "/appy/say", {"text": "up"})       # Live on, but no page with a STOP on it: refused
+        assert not r["ok"] and "no page" in r["result"], r
+    _run(nobody, page=False, live=True, limp=0)
+
+
+def test_live_off_refuses():
+    async def go(c):
+        r = await _post(c, "/appy/say", {"text": "up 2 cm"})
+        assert not r["ok"] and r["result"] == "refused: Live is off", r
+        assert S.tgt == START
+        r = await _post(c, "/appy/say", {"text": "where are you"})   # a question still answers
+        assert r["ok"] and "tool at" in r["result"], r
+        assert S.live is False
+    _run(go)
+
+
+def test_say_needs_a_command():
+    async def go(c):
+        r = await _post(c, "/appy/say", {"text": "what a lovely day"})
+        assert not r["ok"] and r["kind"] == "unknown", r
+        r = await _post(c, "/appy/say", {"text": "what a lovely day", "need_wake": True})
+        assert not r["ok"] and r["kind"] == "nowake", r            # focus: not addressed to him
+    _run(go, live=True, limp=0)
+
+
+def test_say_step_moves_and_finishes():
+    async def go(c):
+        z0 = sv.fk(S.tgt, S.cfg)[0][-1][2]
+        r = await _post(c, "/appy/say", {"text": "up 2 cm"})
+        assert r["ok"] and r["cmd"] == "up", r
+        e = await _done_event(c, r["id"])
+        assert e["ok"] and "moved" in e["result"], e
+        assert abs(sv.fk(S.tgt, S.cfg)[0][-1][2] - z0 - 20) < 1.0
+    _run(go, live=True, limp=0)
+
+
+def test_wake_needs_page():
+    async def go(c):
+        r = await _post(c, "/appy/wake")
+        assert not r["ok"] and "no page" in r["result"], r
+        assert S.live is False
+    _run(go, page=False)
+
+
+def test_wake_turns_live_on_goes_home_and_stretches():
+    async def go(c):
+        S.tgt = list(START); S.tgt[0] = 60.0; S.cur = list(S.tgt)       # wherever it was parked
+        r = await _post(c, "/appy/wake")
+        assert r["ok"], r
+        assert S.live is True
+        e = await _done_event(c, r["id"], 30)
+        assert e["ok"] and "awake" in e["result"], e
+        assert S.limp == 0 and S.tgt[:5] == START[:5], (S.limp, S.tgt)
+        assert sv.HEAR.s["personality"]
+        assert "R 0" in S.ser.sent
+        kinds = [x["kind"] for x in (await _get(c, "/appy/events?since=0&wait=0"))["events"]]
+        assert "live" in kinds
+    _run(go)
+
+
+def test_stop_always_works():
+    async def go(c):
+        r = await _post(c, "/appy/say", {"text": "right 5 cm"})
+        assert r["ok"], r
+        await asyncio.sleep(0.05)
+        r = await _post(c, "/appy/stop")
+        assert r["ok"]
+        await asyncio.sleep(0.05)
+        assert S.tgt[:5] == S.cur[:5] or max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) < 1.5
+    _run(go, live=True, limp=0)
+    async def off(c):
+        assert (await _post(c, "/appy/stop"))["ok"]                  # Live off, no page: still answers
+    _run(off, page=False)
+
+
+def test_sleep_parks_and_goes_limp():
+    async def go(c):
+        r = await _post(c, "/appy/sleep")
+        assert r["ok"], r
+        e = await _done_event(c, r["id"], 40)
+        assert e["ok"] and S.limp == 0x3F, (e, S.limp)
+        assert (await _get(c, "/appy/state"))["awake"] is False
+    _run(go, live=True, limp=0)
+
+
+def test_live_off_by_hand_is_an_event_and_locks_appy_out():
+    async def go(c):
+        await asyncio.sleep(0.1)                                     # the control loop has seen Live on
+        await sv.handle(_Page(), {"type": "live", "on": False})
+        await asyncio.sleep(0.1)                                     # the control loop notices
+        ev = [e for e in (await _get(c, "/appy/events?since=0&wait=0"))["events"] if e["kind"] == "live"]
+        assert ev and ev[-1]["on"] is False
+        r = await _post(c, "/appy/say", {"text": "up"})
+        assert r["result"] == "refused: Live is off"
+    _run(go, live=True, limp=0)
+
+
+def test_a_pick_from_appy_skips_the_yes():
+    asked = []
+    async def go(c):
+        class _V:
+            track = [1, 2, 3]; detect_on = True; s = {"hover": 60, "pick_pitch": -90}
+            def pose_health(self): return True, ""
+            def best_target(self): return {"name": "pliers", "conf": 0.9, "x": 250.0, "y": 0.0, "closing": 0.0}
+            def table_z(self, x, y): return 5.0
+        sv.V = _V()
+        real_ask, real_start = sv.voice_ask, sv.start_pick
+        async def ask(what): asked.append(what); return False
+        sv.voice_ask = ask
+        def fake_pick(x, y, closing, name="", bring=False): S.held = {"x": x, "y": y, "name": name}; return True
+        sv.start_pick = fake_pick
+        try:
+            r = await _post(c, "/appy/say", {"text": "pick up the pliers"})
+            assert r["ok"] and r["cmd"] == "pick", r
+            e = await _done_event(c, r["id"], 15)
+            assert e["ok"], e
+        finally: sv.voice_ask, sv.start_pick = real_ask, real_start
+        assert asked == []
+    _run(go, live=True, limp=0)
+
+
+def test_the_ear_forwards_in_banter_and_acts_on_stop():
+    async def go(c):
+        sv.APPY.seen("banter")
+        await sv.voice_event({"kind": "command", "cmd": "up", "say": "up", "text": "Dummy, up.", "wake": True, "gen": 0, "source": "vad"})
+        assert S.tgt == START                                         # not acted on: Appy decides
+        heard = [e for e in (await _get(c, "/appy/events?since=0&wait=0&mode=banter"))["events"] if e["kind"] == "heard"]
+        assert heard and heard[-1]["text"] == "Dummy, up.", heard
+        await sv.voice_event({"kind": "command", "cmd": "stop", "say": "stop", "text": "Dummy stop", "wake": True, "gen": 0, "source": "vad"})
+        assert not [e for e in (await _get(c, f"/appy/events?since={heard[-1]['seq']}&wait=0"))["events"] if e["kind"] == "heard"]
+    _run(go, live=True, limp=0)
+
+
+def test_the_ear_acts_on_its_name_in_focus_and_both_ears_move_once():
+    async def go(c):
+        sv.APPY.seen("focus")
+        z0 = sv.fk(S.tgt, S.cfg)[0][-1][2]
+        await sv.voice_event({"kind": "command", "cmd": "up", "say": "up", "text": "Dummy, up.", "wake": True, "gen": 0, "source": "vad"})
+        await asyncio.sleep(0.05)
+        r = await _post(c, "/appy/say", {"text": "Dummy, up.", "need_wake": True})    # Appy's mic heard it too
+        assert not r["ok"] and "both" in r["result"], r
+        assert abs(sv.fk(S.tgt, S.cfg)[0][-1][2] - z0 - 20) < 1.0                     # one step, not two
+    _run(go, live=True, limp=0)
+
+
+def test_an_unmatched_phrase_with_an_intent_reaches_the_personality_hook():
+    got = []
+    async def go(c):
+        async def hook(text, intent, m): got.append((text, intent, m["kind"])); return "turned his back on Appy", True
+        sv.APPY_ON_UNMATCHED = hook
+        try:
+            r = await _post(c, "/appy/say", {"text": "you golden retriever", "intent": "appy_tease"})
+            assert r["ok"] and r["result"] == "turned his back on Appy", r
+            r = await _post(c, "/appy/say", {"text": "you golden retriever"})          # Tudor's ask: no hook
+            assert not r["ok"] and r["kind"] == "unknown", r
+        finally: sv.APPY_ON_UNMATCHED = None
+        assert got == [("you golden retriever", "appy_tease", "unknown")]
+    _run(go, live=True, limp=0)
+
+
+def test_the_intent_reaches_voice_act():
+    seen = []
+    async def go(c):
+        real = sv.voice_act
+        async def spy(cmd, say, arg=None, ev=None): seen.append(ev.get("intent")); return await real(cmd, say, arg, ev)
+        sv.voice_act = spy
+        try: await _post(c, "/appy/say", {"text": "up", "intent": "appy_own"})
+        finally: sv.voice_act = real
+        assert seen == ["appy_own"]
+    _run(go, live=True, limp=0)
+
+
+def test_only_this_computer():
+    assert sv._appy_local(type("R", (), {"remote": "127.0.0.1"})())
+    assert not sv._appy_local(type("R", (), {"remote": "192.168.0.40"})())
+
+
+# ------------------------------------------------------------------------------- runner
+
+def main():
+    tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
+    fails = []
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"  PASS  {name}")
+        except AssertionError as e:
+            fails.append(name)
+            print(f"  FAIL  {name}: {e}")
+        except Exception as e:
+            fails.append(name)
+            print(f"  ERROR {name}: {type(e).__name__}: {e}")
+    print(f"\n{len(tests) - len(fails)}/{len(tests)} passed")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())
