@@ -1007,7 +1007,8 @@ class Hearing:
                 "quiet_result": self.quiet_result,
                 "settings": {k: s[k] for k in ("mic", "model", "wake_word", "vad_threshold", "end_silence", "awake_window",
                                                 "dry_run", "sounds", "wake_aliases", "phrase_aliases", "personality",
-                                                "gesture_size", "gesture_speed", "dance_clap", "pick_confirm")},
+                                                "gesture_size", "gesture_speed", "dance_clap", "pick_confirm",
+                                                "life_mode", "idle_every", "quiet_from", "quiet_to")},
                 "commands": [[c, SAY[c]] for c in Trainer.ORDER + ("praise",)], "models": list(MODELS)}
 
     @staticmethod
