@@ -23,6 +23,8 @@ DEFAULT_SETTINGS = {
     # after the lift the camera looks for the object where it was: still there is a miss, and the pick
     # tries again from where it sees it now, this many times
     "pick_retries": 1,
+    # the least confidence a detection needs to be picked; weaker ones are only used to check a pick
+    "detect_conf": 0.25,
     # where "bring it to me" holds what was picked: toward the operator, up, a little to their right
     "handover_x": 310.0, "handover_y": 30.0, "handover_z": 240.0, "handover_pitch": -15.0,
     "show_grid": True, "show_tip": True, "show_markers": True,
@@ -164,6 +166,19 @@ def merge_parts(boxes, inside=0.8, least=0.2):
     return sorted(kept, key=lambda d: -d["conf"])
 
 
+def arm_in_box(box, chain_px, keep=0.5):
+    """Whether the arm's projected link chain (pixel points, shoulder first) passes through the middle
+    `keep` of a box: then the box is most likely the arm itself (the default prompts include "metal
+    tool" and "tool handle"), or an object under it that the arm hides part of."""
+    if not chain_px or len(chain_px) < 2: return False
+    x1, y1, x2, y2 = box; mx, my = (x2 - x1) * (1 - keep) / 2, (y2 - y1) * (1 - keep) / 2
+    r = (int(x1 + mx), int(y1 + my), max(1, int(x2 - x1 - 2 * mx)), max(1, int(y2 - y1 - 2 * my)))
+    for a, b in zip(chain_px, chain_px[1:]):
+        ok, _, _ = cv2.clipLine(r, (int(a[0]), int(a[1])), (int(b[0]), int(b[1])))
+        if ok: return True
+    return False
+
+
 def find_camera(sysfs="/sys/class/video4linux"):
     """Pick the arm's camera on Linux: the first one plugged into a removable USB port.
 
@@ -248,6 +263,9 @@ class Vision:
         self.detect_on = False; self.prompts = ["screwdriver", "tool handle", "metal tool", "pen", "pencil"]
         self.dets = []; self.track = deque(maxlen=5)
         self.frame_t = 0.0; self.dets_t = 0.0   # when the frame was taken, and the frame self.dets came from
+        # set by server.py: can_pick(x, y) says whether a pick could go straight down there, and arm_pts is
+        # the arm's link chain (3D, arm frame) as the control loop last commanded it
+        self.can_pick = None; self.arm_pts = None
         # camera controls and light (camctl.py)
         self.ctl = None; self.cam_ranges = {}; self.cam_notes = []
         self.light = None; self.light_n = 0; self.glare_markers = []
@@ -866,15 +884,17 @@ class Vision:
                         boxes.append({"box": tuple(float(v) for v in b.xyxy[0].cpu().numpy()), "conf": float(b.conf[0]),
                                       "name": str(r.names.get(int(b.cls[0]), "?"))})
                 dets = []
+                arm = self.arm_pts; chain = [tuple(p) for p in self.project(arm[1:])] if arm is not None else None
                 for d in merge_parts(boxes):
                     x1, y1, x2, y2 = d["box"]
                     xy = self.pixel_to_table((x1 + x2) / 2, (y1 + y2) / 2)
                     if not xy: continue
                     ax = self._axis(frame, d["box"])
-                    dets.append({**d, "x": xy[0], "y": xy[1], "closing": ax[0] if ax else None, "line": ax[1] if ax else None})
+                    dets.append({**d, "x": xy[0], "y": xy[1], "closing": ax[0] if ax else None, "line": ax[1] if ax else None,
+                                 "why": self._why_not(d, xy, chain)})
                 if not self.detect_on: continue   # switched off during inference: drop the result
-                if dets:
-                    best = dets[0]
+                best = next((d for d in dets if d["why"] is None), None)
+                if best:
                     if self.track and math.hypot(best["x"] - self.track[-1][0], best["y"] - self.track[-1][1]) > 20: self.track.clear()
                     self.track.append((best["x"], best["y"]))
                 else:
@@ -884,16 +904,30 @@ class Vision:
                 self.log(f"detection error: {e}", "err"); self.detect_on = False
             time.sleep(0.03)
 
+    def _why_not(self, d, xy, chain):
+        """Why a detection can't be picked: "weak" (under detect_conf), "arm" (the arm runs through it),
+        "reach" (no straight way down onto it), or None when it can."""
+        if d["conf"] < float(self.s.get("detect_conf", 0.25)): return "weak"
+        if arm_in_box(d["box"], chain): return "arm"
+        try:
+            if self.can_pick is not None and not self.can_pick(*xy): return "reach"
+        except Exception:
+            return "reach"
+        return None
+
     def best_target(self):
-        """Most confident detection, position = median of the last few frames (less jitter)."""
+        """Most confident detection that can be picked, position = median of the last few frames (less jitter)."""
         if not self.detect_on or not self.dets or not self.track: return None
-        d = self.dets[0]
+        d = next((d for d in self.dets if d.get("why") is None), None)
+        if d is None: return None
         return {"x": float(np.median([p[0] for p in self.track])), "y": float(np.median([p[1] for p in self.track])),
                 "closing": d["closing"], "name": d["name"], "conf": d["conf"]}
 
-    def near(self, x, y, r, name=None):
-        """The detection nearest (x, y), within r mm and named `name` if given, or None."""
-        ds = [d for d in self.dets if (name is None or d["name"] == name) and math.hypot(d["x"] - x, d["y"] - y) <= r]
+    def near(self, x, y, r, name=None, skip=()):
+        """The detection nearest (x, y), within r mm, named `name` if given and not flagged with any of
+        `skip` (see _why_not), or None."""
+        ds = [d for d in self.dets if (name is None or d["name"] == name) and d.get("why") not in skip
+              and math.hypot(d["x"] - x, d["y"] - y) <= r]
         return min(ds, key=lambda d: math.hypot(d["x"] - x, d["y"] - y), default=None)
 
     def click_at(self, nu, nv):
@@ -941,13 +975,19 @@ class Vision:
             _, _, u, v = self.click
             cv2.drawMarker(d, P(u, v), (255, 0, 255), cv2.MARKER_TILTED_CROSS, 24, 2)
             cv2.putText(d, f"{self.click[0]:.0f},{self.click[1]:.0f}", (P(u, v)[0] + 12, P(u, v)[1] + 4), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 0, 255), 1)
-        for k, dt in enumerate(self.dets):
-            x1, y1, x2, y2 = dt["box"]; col = (255, 100, 0) if k == 0 else (140, 90, 40)
+        first = True
+        for dt in self.dets:
+            why = dt.get("why")
+            if why == "weak": continue                    # kept for checking a pick, not worth drawing
+            x1, y1, x2, y2 = dt["box"]
+            col = (128, 128, 128) if why else (255, 100, 0) if first else (140, 90, 40)
+            if not why: first = False
             cv2.rectangle(d, P(x1, y1), P(x2, y2), col, 2)
             cv2.putText(d, f"{dt['name']} {dt['conf']:.2f} X{dt['x']:.0f} Y{dt['y']:.0f}" +
-                        (f" jaws {dt['closing']:.0f}" if dt["closing"] is not None else ""), (P(x1, y1)[0], P(x1, y1)[1] - 6),
+                        (f" jaws {dt['closing']:.0f}" if dt["closing"] is not None and not why else "") +
+                        {"reach": " - out of reach", "arm": " - the arm?"}.get(why, ""), (P(x1, y1)[0], P(x1, y1)[1] - 6),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1)
-            if dt["line"]: cv2.line(d, P(*dt["line"][0]), P(*dt["line"][1]), (0, 0, 255), 2)
+            if dt["line"] and not why: cv2.line(d, P(*dt["line"][0]), P(*dt["line"][1]), (0, 0, 255), 2)
         errs = list(self.err.values())
         if not pose:
             msg, col = "SEARCHING FOR ALL 4 MARKERS", (0, 0, 255)
@@ -1051,7 +1091,8 @@ class Vision:
                     "verdict": camctl.verdict(self.light), "glare_markers": self.glare_markers},
                 "cam": {"controls": self.ctl is not None, "ranges": self.cam_ranges, "notes": self.cam_notes, "ae": self.ae},
                 "dets": [{"name": d["name"], "conf": round(d["conf"], 2), "x": round(d["x"], 1), "y": round(d["y"], 1),
-                          "closing": None if d["closing"] is None else round(d["closing"], 1)} for d in self.dets[:5]],
+                          "closing": None if d["closing"] is None else round(d["closing"], 1), "why": d.get("why")}
+                         for d in self.dets if d.get("why") != "weak"][:5],
                 "click": None if self.click is None else {"x": round(self.click[0], 1), "y": round(self.click[1], 1),
                                                           "z": round(self.table_z(self.click[0], self.click[1]), 1)},
                 "jaw": self.jaw_deg}
