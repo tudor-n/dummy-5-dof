@@ -1930,9 +1930,16 @@ async def appy_say(req):
     VOICEQ.append(ev); await broadcast({"type": "voice_heard", "ev": ev})
     started = [t for t in (S.voice_task if S.voice_task is not before_voice else None,
                            S.pick_task if S.pick_task is not before_pick else None) if t is not None and not t.done()]
+    moving = ok and not started and max(abs(S.tgt[i] - S.cur[i]) for i in range(6)) > 0.8
     if ok and started: appy_bg(appy_watch(jid, ev, started, before_pick))
+    elif moving: appy_bg(appy_arrive(jid, result))          # a step: done once the arm is there
     else: APPY.finish(jid, ok, result)
-    return _appy_json({**base, "id": jid, "ok": ok, "result": result, "pending": bool(ok and started)})
+    return _appy_json({**base, "id": jid, "ok": ok, "result": result, "pending": bool(ok and (started or moving))})
+
+async def appy_arrive(jid, result):
+    """A step Appy asked for is done when the arm has got there (so the next one starts from there)."""
+    arrived = await settle(15.0)
+    APPY.finish(jid, arrived, result if arrived else f"{result}, but it {'stopped: Live went off' if not S.live else 'did not get there'}")
 
 async def appy_wake_seq(jid):
     """After Live went on: to the start pose, then the wake-up stretch. STOP or Live off cut it short."""

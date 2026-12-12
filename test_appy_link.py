@@ -207,8 +207,9 @@ def test_say_step_moves_and_finishes():
     async def go(c):
         z0 = sv.fk(S.tgt, S.cfg)[0][-1][2]
         r = await _post(c, "/appy/say", {"text": "up 2 cm"})
-        assert r["ok"] and r["cmd"] == "up", r
+        assert r["ok"] and r["cmd"] == "up" and r["pending"], r          # done once it got there
         e = await _done_event(c, r["id"])
+        assert max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) < 0.8
         assert e["ok"] and "moved" in e["result"], e
         assert abs(sv.fk(S.tgt, S.cfg)[0][-1][2] - z0 - 20) < 1.0
     _run(go, live=True, limp=0)

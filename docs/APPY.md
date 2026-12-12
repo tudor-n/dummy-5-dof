@@ -24,7 +24,7 @@ are in Appy's `docs/superpowers/specs/2026-12-12-robots-design.md`.
 | | |
 |---|---|
 | `GET /appy/state` | `{live, awake, limp, arm: sim/up/lost, page_open, busy, follow, moving, held, voice_mode, appy_mode, seq}` |
-| `POST /appy/say {text, need_wake, intent}` | A phrase, as Tudor would say it ("pick up the pliers", "up 3 cm", "wave"). The reply is immediate: `{id, kind, cmd, ok, result, pending}`. A command that takes a while (`pending`) reports later with a `done` event. `need_wake`: Appy's mic heard it in focus mode, so it counts only if it names DUMMY. `intent` (default `tudor_asked`) goes to `voice_act` in `ev["intent"]` for DUMMY's personality. |
+| `POST /appy/say {text, need_wake, intent}` | A phrase, as Tudor would say it ("pick up the pliers", "up 3 cm", "wave"). The reply is immediate: `{id, kind, cmd, ok, result, pending}`. A command that takes a while (`pending`: a pick, a gesture, even a step until the arm has got there) reports later with a `done` event. `need_wake`: Appy's mic heard it in focus mode, so it counts only if it names DUMMY. `intent` (default `tudor_asked`) goes to `voice_act` in `ev["intent"]` for DUMMY's personality. |
 | `POST /appy/wake` | Live on (or Wake all if it already was), the start pose, then the wake-up stretch. Refused if no page is open. |
 | `POST /appy/sleep` | Park on the desk, then go limp (the spoken relax). The `done` event is ok only if DUMMY ended limp. |
 | `POST /appy/stop` | STOP. |
