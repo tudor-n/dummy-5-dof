@@ -252,12 +252,19 @@ class Vision:
         """Write vision.json. Sections and settings this class doesn't know are written back as they
         were read: save() used to drop them, and the first setting changed in the UI silently deleted
         the hand-measured "cartesian" block. Written to a temporary file and renamed into place, so a
-        crash mid-write can't leave half a calibration behind."""
+        crash mid-write can't leave half a calibration behind. The temporary file is this thread's own:
+        the camera thread (auto exposure) and the server can save at the same moment, and with one
+        shared name the second rename finds the file already gone."""
         d = {"markers": self.markers, "touched": self.touched, "measured": self.measured,
              "settings": {**self.extra_settings, **self.s}, "roll": self.roll, "tape": self.tape,
              "aruco_mm": self.aruco_mm, "vocab": self.vocab, **self.extra}
-        tmp = self.file.with_name(self.file.name + ".tmp")
-        tmp.write_text(json.dumps(d, indent=2)); os.replace(tmp, self.file)
+        tmp = self.file.with_name(f"{self.file.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+        try:
+            tmp.write_text(json.dumps(d, indent=2)); os.replace(tmp, self.file)
+        except BaseException:
+            try: tmp.unlink()
+            except OSError: pass
+            raise
 
     def set_setting(self, key, val):
         if key not in DEFAULT_SETTINGS: return
