@@ -308,6 +308,8 @@ class S:
     live = False; speed = 60.0
     tool = {}; reach = False; limited = False
     clients = set(); port = None; link_err = None   # link_err: why the last reconnect failed
+    hung_up = None        # (ser, why) from the reader thread: that link was found dead (check_link)
+    last_write = 0.0      # when the link was last written to (link_heartbeat)
     engaged = False; unlock = False; creep = None
     pick_task = None
     # finger follow: target is the (x, y, z) last written, pitch the preferred one for the session
@@ -822,32 +824,56 @@ def record_marker(mid):
             "tool is measured, or the four Z values will not describe one plane.", "warn")
 
 def push_limits():
-    if S.ser is None: return
-    try:
-        for i, j in enumerate(S.cfg["joints"]):
-            lo, hi = (0, 180) if S.unlock else (j["min"], j["max"])
+    for i, j in enumerate(S.cfg["joints"]):
+        lo, hi = (0, 180) if S.unlock else (j["min"], j["max"])
 
-            # --- FORCE FULL RANGE FOR 360 GRIPPER ---
-            if i == 5:
-                lo, hi = 0.0, 180.0
+        # --- FORCE FULL RANGE FOR 360 GRIPPER ---
+        if i == 5:
+            lo, hi = 0.0, 180.0
 
-            S.ser.write(f"L {i} {lo:.1f} {hi:.1f}\n".encode())
-    except Exception as e: print("serial error:", e)
+        if not ser_write(f"L {i} {lo:.1f} {hi:.1f}\n".encode()): return
 
 def lims(i):
     j = S.cfg["joints"][i]
     return (0.0, 180.0) if S.unlock else (float(j["min"]), float(j["max"]))
 
 def serial_send(angles):
+    ser_write(("J " + " ".join(f"{a:.1f}" for a in angles) + "\n").encode())
+
+def ser_write(data):
+    """Every write to the arm goes through here. False, with the link given up, when it fails:
+    a dead link kept as S.ser shows as connected and is never reconnected."""
+    if S.ser is None: return False
+    try: S.ser.write(data)
+    except Exception as e: link_lost(e); return False
+    S.last_write = time.time(); return True
+
+def link_lost(why):
+    """The one way a link is given up: a failed write, or the reader seeing the arm hang up. The UI
+    then shows it lost, and reconnect_loop takes over."""
     if S.ser is None: return
-    try: S.ser.write(("J " + " ".join(f"{a:.1f}" for a in angles) + "\n").encode())
-    except Exception as e:
-        print("serial error:", e, "- will try to reconnect")
-        try: S.ser.close()
-        except Exception: pass
-        S.ser = None; S.live = False
-        follow_off("serial link lost")
-        voice_cancel()      # a gesture or relax fold must not carry on, and move, once Live is back
+    log(f"Arm link lost ({why}). Live is OFF; reconnecting.", "warn")
+    try: S.ser.close()
+    except Exception: pass
+    S.ser = None; S.live = False
+    follow_off("serial link lost")
+    voice_cancel()      # a gesture or relax fold must not carry on, and move, once Live is back
+
+HEARTBEAT_S = 1.0
+
+def link_heartbeat():
+    """Each tick: GET on a WiFi link nothing was written to for a second. An arm that died without
+    a word (power cut, out of range) is otherwise found only by the next command, and shows as
+    connected until then; the unanswered GET fails within TCP_USER_TIMEOUT (armlink.py). Over USB a
+    pulled cable already fails the reader at once."""
+    if S.ser is None or "://" not in (S.port or ""): return
+    if time.time() - S.last_write >= HEARTBEAT_S: ser_write(b"GET\n")
+
+def check_link():
+    """On the event loop, each tick: act on a hang-up the reader thread saw. An idle arm is written
+    nothing, so without this a WiFi link the arm dropped would show as connected for good."""
+    hung = S.hung_up
+    if hung and hung[0] is S.ser: link_lost(hung[1])
 
 async def reconnect_loop():
     while True:
@@ -864,6 +890,7 @@ async def reconnect_loop():
             S.link_err = None
             if ser is None: continue        # opened, but the firmware never answered GET: try again
             S.ser = ser; push_limits()
+            if S.ser is None: continue      # it dropped again at once
             if pose and len(pose) == 6:
                 S.cur = pose; S.tgt = list(pose); S.live = False
                 S.tool = tool_from_tgt(); await broadcast(S.tool)
@@ -887,6 +914,7 @@ async def control_loop():
     while True:
         await asyncio.sleep(0.02)
         now = time.time(); dt = now - last; last = now
+        check_link()
         if S.follow_nudge and V is not None: follow_nudge_tick(now, dt)
         if S.voice_ptt and now > S.voice_ptt:     # push to talk whose release never arrived
             S.voice_ptt = 0.0
@@ -925,6 +953,7 @@ async def control_loop():
                         if abs(S.cur[i] - last_sent[i]) > 0.05: S.limp &= ~(1 << i)
                 serial_send(S.cur)
                 last_sent = list(S.cur)
+        link_heartbeat()
         if V is not None:   # feed the camera overlay with where the arm thinks its tip is
             tip = fk(S.cur, S.cfg)[0][-1]; V.tip_cur = tip; V.tip_tgt = fk(S.tgt, S.cfg)[0][-1]
             g = S.cfg["joints"][4].get("gain", 1.0) or 1.0
@@ -1029,9 +1058,7 @@ async def handle(ws, m):
     elif t == "relax":
         S.limp = int(m["mask"]) & 63
         if S.limp & 0x20: S.held = None    # a limp gripper may let go
-        if S.ser:
-            try: S.ser.write(f"R {S.limp}\n".encode()); S.engaged = True
-            except Exception as e: print("serial error:", e)
+        if ser_write(f"R {S.limp}\n".encode()): S.engaged = True
         if not S.limp:
             # Wake all: every servo engages where it was last told to be (where a parked arm really is,
             # so nothing jumps), then the arm travels to the start pose under the speed limit, gripper braked
@@ -1043,9 +1070,7 @@ async def handle(ws, m):
         if S.live:
             S.limp = 0                  # R 0 below (with no arm there is nothing limp to model)
             S.tgt[5] = S.cur[5] = 90.0  # the firmware boots with the gripper at 100 (see START_POSE): engage it braked
-        if S.live and S.ser:
-            try: S.ser.write(b"R 0\n"); S.engaged = True; push_limits()
-            except Exception as e: print("serial error:", e)
+        if S.live and ser_write(b"R 0\n"): S.engaged = True; push_limits()
     elif t == "speed": S.speed = clamp(float(m["dps"]), 5, 180)
     elif t == "home":
         S.tgt = list(START_POSE); S.tgt[5] = S.cur[5] = 90.0     # the joints' start pose, gripper braked
@@ -1609,9 +1634,7 @@ async def voice_gesture(name, spoken=False):
     if wake:
         if wake & 0x20: S.tgt[5] = S.cur[5] = 90.0
         S.limp &= ~wake
-        if S.ser:
-            try: S.ser.write(f"R {S.limp}\n".encode())
-            except Exception as e: print("serial error:", e)
+        ser_write(f"R {S.limp}\n".encode())
     S.voice_task = asyncio.create_task(run_gesture(steps, home))
     S.gesture_last = gestures.DONE[name] + ("" if scale >= size - 1e-6 else f" (at {round(100 * scale / size)}%: {why or 'tight here'})")
     return S.gesture_last, True
@@ -1792,7 +1815,7 @@ def connect_serial(port, wait=HANDSHAKE_S):
         buf = (buf + ser.read(4096))[-4096:]
         st = parse_state(buf)
         if st:
-            S.engaged = st[1]
+            S.engaged = st[1]; S.last_write = time.time()
             start_reader(ser)
             return ser, st[0]
     try: ser.close()
@@ -1810,7 +1833,8 @@ def start_reader(ser):
         last = 0.0
         while True:
             try: chunk = ser.read(65536)
-            except Exception: return            # closed or unplugged: serial_send handles the loss
+            except Exception as e:              # unplugged, or the arm hung up: check_link gives it up
+                S.hung_up = (ser, e); return
             if not chunk or time.time() - last < 60: continue
             for ln in chunk.split(b"\n")[1:-1]:  # whole lines only: the ends may be cut
                 txt = ln.decode(errors="replace").strip()
