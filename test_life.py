@@ -177,6 +177,16 @@ def test_awake_told_to_rest_stays_down_until_touched_spoken_to_or_the_mode_chang
         t[0] += 1; b = L.step(ctx(pose="rest"))
         assert b is not None and b.kind == "rise", wake
 
+def test_dozing_never_settles_a_pose_you_placed_but_does_from_the_perch():
+    L = life(); L.touch()
+    for _ in range(600):
+        t[0] += 1; b = L.step(ctx(mode="dozing", pose="other", placed=True, idle_every=600.0))
+        assert b is None or b.kind != "settle", t[0]
+    t[0] += 1; b = L.step(ctx(mode="dozing", pose="perch", placed=True))      # back at the perch: he may settle
+    assert b is not None and b.kind == "settle"
+    L = life(); L.touch(); t[0] += 121                                          # a pose life itself left him in
+    b = L.step(ctx(mode="dozing", pose="other", placed=False)); assert b is not None and b.kind == "settle"
+
 # ------------------------------------------------------------------------------- runner
 
 def main():

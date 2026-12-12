@@ -206,6 +206,7 @@ class Ctx:
     quiet: tuple                 # quiet hours (start, end)
     calm: bool = False           # Appy's focus (Part C)
     idle_every: float = 120.0
+    placed: bool = False         # a person put the arm where it is (manual or spoken move): Dozing won't settle it
 
 
 class Life:
@@ -290,7 +291,8 @@ class Life:
                 self._bump()
                 return self._shaped("rise", (), ctx, "awake")
             return None                      # dozing at rest: nothing (Part B adds place events)
-        if ctx.mode == "dozing" and now - self._quiet_since >= SETTLE_AFTER_S:
+        # Dozing settles from the perch, or from a pose he got to himself; never from one a person placed
+        if ctx.mode == "dozing" and (ctx.pose == "perch" or not ctx.placed) and now - self._quiet_since >= SETTLE_AFTER_S:
             self._bump()
             return self._shaped("settle", ("yawn",), ctx, "nobody around for %d min" % round(SETTLE_AFTER_S / 60))
         if in_quiet(self.mood.wall().hour, ctx.quiet) or ctx.calm:

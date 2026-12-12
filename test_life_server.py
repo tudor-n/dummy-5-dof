@@ -810,6 +810,29 @@ def test_awake_told_to_rest_stays_down_until_spoken_to():
         _run(go, life_mode="awake", idle_every=600.0)
 
 
+def test_dozing_never_settles_a_pose_you_placed_until_a_reaction():
+    for how in ("jog", "voice"):
+        async def go(how=how):
+            clk = _Clock(); _alive(clk); S.speed = 120.0
+            kinds, real = [], sv.LIFE.step
+            def spy(ctx): b = real(ctx); kinds.append(b and b.kind); return b
+            sv.LIFE.step = spy
+            await asyncio.sleep(0.3)
+            if how == "jog": await sv.handle(next(iter(S.clients)), {"type": "jog", "dx": 0, "dy": 0, "dz": 5})
+            else: r, ok = await sv.voice_act("left", "left", None, {}); assert ok, r
+            assert await _wait(lambda: max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) < 0.3, 5)
+            at = list(S.tgt)
+            assert sv.life_pose() == "other", S.tgt
+            S.manual_at = time.time() - sv.LIFE_HUSH_S - 0.1                  # R7
+            await _pass(clk, 250.0, step=5.0)                                 # over 2 min, under the first idle
+            assert "settle" not in kinds and _idle() and S.tgt == at and S.life_why == "", (how, kinds, S.life_why)
+            r, ok = await sv.voice_act("yes", "yes", None, {}); assert ok, r   # a reaction: he may settle again
+            await _done()
+            await _pass(clk, 250.0, step=5.0, until=lambda: "settle" in kinds)
+            assert "settle" in kinds, (how, kinds)
+        _run(go, life_mode="dozing", idle_every=600.0)
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     fails = []

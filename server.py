@@ -328,6 +328,7 @@ class S:
     life_task = None      # the voice task that is his own move (life_owns()), so a hand stops only that
     life_why = ""         # why life isn't moving on his own now ('' = it may), for the page
     life_resume = False   # a hand stopped him mid-move: ease back to the perch once it has gone
+    life_placed = False   # a person put the arm where it is (manual or spoken move): Dozing won't settle from there
     rise_task = None      # a spoken reaction getting up off the desk first (life_rise_and): voice_cancel() holds it
     manual_at = 0.0       # the last page message that took the arm over (follow_breaks): life hushes after it
     hand_at = 0.0         # the last time the hand check saw a hand
@@ -781,6 +782,7 @@ def follow_on():
     global FC, HT
     if S.follow: return
     voice_cancel()      # a spoken relax folding the arm must not go limp under a follow
+    S.life_placed = True                # wherever follow leaves the arm, a person put it there
     def no(why): log(f"Follow refused: {why}", "err"); return why
     if V is None: return no("vision is not running (camera files missing, --no-camera, or OpenCV not installed)")
     ok, why = V.pose_health()
@@ -1612,6 +1614,7 @@ async def voice_act(cmd, say, arg=None, ev=None):
     if "c" in flags:
         home = list(S.gesture_home) if S.gesture and S.gesture_home else None
         voice_cancel()                           # (his own move, or a spoken rise, is held where it is)
+        S.life_placed = True                     # where this leaves the arm, a person put it
         if home: S.tgt[:5] = home[:5]            # a gesture cut short: what comes next starts where it began
     if "p" in flags and S.pick_task and not S.pick_task.done():
         S.pick_task.cancel(); await asyncio.wait([S.pick_task], timeout=2.0)
@@ -1693,8 +1696,9 @@ LIFE_HT_WHY = ""         # why the hand check could not be started (logged once,
 _LIFE_ERR = ""
 
 def life_hush():
-    """A page took the arm over: no moves of his own for LIFE_HUSH_S, no easing back, and it is company."""
-    S.manual_at = time.time(); S.life_resume = False
+    """A page took the arm over: no moves of his own for LIFE_HUSH_S, no easing back, and it is company.
+    Where it leaves the arm, a person put it: Dozing won't settle from there (life_placed)."""
+    S.manual_at = time.time(); S.life_resume = False; S.life_placed = True
     if LIFE is not None: LIFE.touch()
 
 def life_owns():
@@ -1740,7 +1744,8 @@ def life_ctx(why=None):
     """What Life needs to know now: may he move on his own (the gates), and where the arm is."""
     if why is None: why = life_gates(time.time())
     idle = HEAR.s.get("idle_every", 120.0) if HEAR is not None else 120.0
-    return life.Ctx(mode=life_mode(), can_move=not why, pose=life_pose(), quiet=life_quiet(), idle_every=float(idle))
+    return life.Ctx(mode=life_mode(), can_move=not why, pose=life_pose(), quiet=life_quiet(), idle_every=float(idle),
+                    placed=S.life_placed)
 
 def life_hands(mode):
     """Keep the hand tracker looking, at LIFE_HAND_HZ, while life is on and there is a camera; made
@@ -1770,6 +1775,7 @@ def life_halt(msg):
     log(msg, "warn")
 
 def life_start(b):
+    if b.kind != "gesture": S.life_placed = False      # a pose change of his own (his gestures end where they began)
     S.voice_task = S.life_task = asyncio.create_task(life_run(b)); S.life_move = True
 
 async def life_run(b):
@@ -1840,6 +1846,7 @@ async def life_react(reaction):
     """A spoken reaction through Life: it feeds the mood and picks the variant, size and tempo. Down at
     the rest pose (life on), he gets up first."""
     b = LIFE.react(reaction, life_ctx()); life_save()
+    S.life_placed = False               # spoken to: Dozing may settle again later, wherever he is
     if life_mode() != "off" and life_pose() == "rest": return life_rise_and(b)
     return await voice_gesture(b.names[0], spoken=True, size=b.size, tempo=b.tempo, frames=b.frames)
 
