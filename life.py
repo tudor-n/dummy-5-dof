@@ -11,9 +11,13 @@ The mood has four parts:
 Mood only changes size, tempo, variant and earcon pitch. It never refuses a real task.
 """
 
+import random
 import time
 from collections import deque
+from dataclasses import dataclass
 from datetime import datetime
+
+import gestures
 
 SCORE_HALF_LIFE_S = 8 * 3600
 GRUDGE_HALF_LIFE_S = 2 * 3600
@@ -158,3 +162,138 @@ class Mood:
         """What the panel shows; events newest first."""
         return {"score": self.score_now(), "energy": self.energy(quiet), "attention": self.attention(),
                 "grudge": self.grudge_now(), "events": list(reversed(self.events))}
+
+
+# ---------------------------------------------------------------------------- what he does
+
+SETTLE_AFTER_S = 120.0           # Dozing: perched and left alone this long, then he settles
+
+REACTIONS = {
+    "hello": [("any", ("wave",)), ("high", ("wave", "nod")), ("low", ("wave",))],
+    "praise": [("any", ("dance",)), ("any", ("perk", "nod")), ("high", ("dance", "perk"))],
+    "yes": [("any", ("nod",))],
+    "no": [("any", ("shake",))],
+    "thanks": [("any", ("bow",))],
+    "scold": [("any", ("sad",))],
+    "huh": [("any", ("huh",))],
+    "dance": [("any", ("dance",))],
+    "wake": [("any", ("nod",)), ("any", ("perk",))],
+    "trick": [("any", (n,)) for n in ("nod", "shake", "wave", "bow", "dance", "perk")],
+}
+FEEDS = {"praise": "praise", "dance": "praise", "scold": "scold", "thanks": "thanks", "hello": "hello"}
+OFF_GESTURE = {"yes": "nod", "no": "shake", "praise": "dance", "dance": "dance", "hello": "wave",
+               "thanks": "bow", "scold": "sad", "huh": "huh", "wake": "nod"}
+OFF_TRICKS = ("nod", "shake", "wave", "bow", "dance")
+HIGH, LOW = 0.3, -0.3
+
+
+@dataclass
+class Behaviour:
+    kind: str                    # "gesture", "rise" or "settle"
+    names: tuple = ()            # the gestures, for gestures.vary
+    frames: list = None          # jittered keyframes (None: play the plain gesture)
+    size: float = 1.0            # x the gesture_size setting
+    tempo: float = 1.0           # x the gesture speed
+    why: str = ""                # for the log and the page
+
+
+@dataclass
+class Ctx:
+    mode: str                    # "off", "dozing" or "awake"
+    can_move: bool               # every server gate passed
+    pose: str                    # "rest", "perch", "other" or "limp"
+    quiet: tuple                 # quiet hours (start, end)
+    calm: bool = False           # Appy's focus (Part C)
+    idle_every: float = 120.0
+
+
+class Life:
+    def __init__(self, clock=time.time, wall=datetime.now, rng=None):
+        self.clock = clock
+        self.mood = Mood(clock, wall)
+        self.rng = rng or random.Random()
+        self._last = {}                      # reaction -> the names it last played
+        self._next_idle = None               # when the next idle move is due (drawn lazily)
+        self._quiet_since = clock()          # last touch, reaction or rise (not Life's own idle moves)
+
+    def _bump(self):
+        self._quiet_since = self.clock()
+        self._next_idle = None
+
+    def _shaped(self, kind, names, ctx, why, size=1.0):
+        return Behaviour(kind, tuple(names), gestures.vary(names, self.rng),
+                         size * self.mood.size_mult(ctx.quiet), self.mood.tempo_mult(ctx.quiet), why)
+
+    def _pick(self, reaction):
+        """A variant (when, names): mood-specific ones replace the plain ones; never the same twice
+        in a row when there is a choice."""
+        score = self.mood.score_now()
+        ok = [v for v in REACTIONS[reaction]
+              if v[0] == "any" or (v[0] == "high" and score > HIGH) or (v[0] == "low" and score < LOW)]
+        pool = [v for v in ok if v[0] != "any"] or ok
+        last = self._last.get(reaction)
+        if len(ok) >= 2:
+            fresh = [v for v in pool if v[1] != last] or [v for v in ok if v[1] != last]
+            pool = fresh or pool
+        v = self.rng.choice(pool)
+        self._last[reaction] = v[1]
+        return v
+
+    def react(self, reaction, ctx):
+        self.mood.feed(FEEDS.get(reaction, "command"))
+        self._bump()
+        if ctx.mode == "off":
+            if reaction == "trick":
+                name = self.rng.choice(OFF_TRICKS)
+            else:
+                name = OFF_GESTURE.get(reaction, "nod")
+            return Behaviour("gesture", (name,), None, 1.0, 1.0, reaction)
+        when, names = self._pick(reaction)
+        return self._shaped("gesture", names, ctx, reaction, 0.7 if when == "low" else 1.0)
+
+    def touch(self):
+        self.mood.feed("command")
+        self._bump()
+
+    def _idle_gap(self, ctx):
+        return ctx.idle_every * self.rng.uniform(0.5, 1.5)
+
+    def _idle_names(self, ctx):
+        att, en, r = self.mood.attention(), self.mood.energy(ctx.quiet), self.rng
+        if att > 0.7 and en > 0.6:
+            return (r.choice(("glance", "wave")),)
+        if att > 0.7 and en <= 0.4:
+            return ("yawn",)
+        return (r.choices(("breathe", "glance", "fidget"), weights=(5, 3, 2))[0],)
+
+    def step(self, ctx):
+        if ctx.mode == "off" or ctx.pose == "limp":
+            return None
+        now = self.clock()
+        if not ctx.can_move:                 # a move that comes due now is dropped, never queued
+            if self._next_idle is not None and now >= self._next_idle:
+                self._next_idle = now + self._idle_gap(ctx)
+            return None
+        if ctx.pose == "rest":
+            if ctx.mode == "awake":
+                self._bump()
+                return self._shaped("rise", (), ctx, "awake")
+            return None                      # dozing at rest: nothing (Part B adds place events)
+        if ctx.mode == "dozing" and now - self._quiet_since >= SETTLE_AFTER_S:
+            self._bump()
+            return self._shaped("settle", ("yawn",), ctx, "nobody around for %d min" % round(SETTLE_AFTER_S / 60))
+        if in_quiet(self.mood.wall().hour, ctx.quiet) or ctx.calm:
+            self._next_idle = None
+            return None
+        if self._next_idle is None:
+            self._next_idle = now + self._idle_gap(ctx)
+        if now < self._next_idle:
+            return None
+        self._next_idle = now + self._idle_gap(ctx)
+        return self._shaped("gesture", self._idle_names(ctx), ctx, "idle", 0.8)
+
+    def snapshot(self, ctx):
+        s = self.mood.snapshot(ctx.quiet)
+        s["mode"] = ctx.mode
+        s["next"] = None if ctx.mode == "off" or self._next_idle is None else max(0.0, self._next_idle - self.clock())
+        return s

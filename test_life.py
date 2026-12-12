@@ -1,7 +1,8 @@
 """test_life.py - tests for life.py (DUMMY's mood). Run: python test_life.py"""
+import random
 from datetime import datetime
 
-from life import Mood, in_quiet
+from life import Mood, in_quiet, Life, Ctx
 
 t = [1_000_000.0]
 
@@ -68,6 +69,80 @@ def test_every_mood_change_is_logged_with_its_effect():
     m = mood(); m.feed("praise"); m.feed("appy_tease")
     whats = [e["what"] for e in m.snapshot((23, 8))["events"]]
     assert whats[:2] == ["appy_tease", "praise"] and m.snapshot((23, 8))["events"][0]["effect"] == "grudge+"
+
+
+def life(hour=11):
+    t[0] = 1_000_000.0
+    return Life(clock=clock, wall=lambda: datetime(2026, 1, 1, hour, 0), rng=random.Random(0))
+
+def ctx(**kw):
+    d = dict(mode="awake", can_move=True, pose="perch", quiet=(23, 8))
+    d.update(kw)
+    return Ctx(**d)
+
+def test_praise_feeds_the_score_and_returns_a_varied_dance_or_perk():
+    L = life(); b = L.react("praise", ctx())
+    assert L.mood.score_now() > 0 and b.kind == "gesture" and b.frames and b.names[0] in ("dance", "perk")
+
+def test_the_same_variant_never_runs_twice_in_a_row():
+    L = life(); names = [L.react("praise", ctx()).names for _ in range(30)]
+    assert all(a != b for a, b in zip(names, names[1:]))
+
+def test_a_low_score_makes_a_small_hello_and_a_high_one_adds_a_nod():
+    lo = life()
+    for _ in range(4): lo.mood.feed("scold")
+    b = lo.react("hello", ctx()); assert b.size < 0.75
+    hi = life()
+    for _ in range(4): hi.mood.feed("praise")
+    assert any(hi.react("hello", ctx()).names == ("wave", "nod") for _ in range(10))
+
+def test_mode_off_reacts_exactly_as_today_but_still_remembers():
+    L = life(); b = L.react("praise", ctx(mode="off"))
+    assert b.names == ("dance",) and b.frames is None and b.size == 1.0 and b.tempo == 1.0
+    assert L.mood.score_now() > 0
+
+def test_off_never_moves_on_its_own():
+    L = life(); t[0] += 3600
+    assert L.step(ctx(mode="off")) is None
+
+def test_nothing_unprompted_when_the_server_says_no():
+    L = life(); t[0] += 3600
+    assert L.step(ctx(can_move=False)) is None
+
+def test_awake_idles_about_every_idle_every_seconds_with_small_gestures():
+    L = life(); got = []
+    for _ in range(3600):
+        t[0] += 1; b = L.step(ctx())
+        if b: got.append((t[0], b))
+    assert 15 <= len(got) <= 60, len(got)            # idle_every 120 s, x0.5-1.5, over an hour
+    assert all(b.kind == "gesture" and set(b.names) <= {"breathe", "glance", "fidget", "perk", "wave", "yawn"} for _, b in got)
+
+def test_quiet_hours_and_calm_mean_no_idle_moves():
+    L = life(hour=2)
+    for _ in range(1800): t[0] += 1; assert L.step(ctx()) is None
+    L = life()
+    for _ in range(1800): t[0] += 1; assert L.step(ctx(calm=True)) is None
+
+def test_dozing_settles_after_a_quiet_spell_on_the_perch_and_stays_at_rest():
+    L = life(); L.touch()
+    t[0] += 119; assert all(b is None or b.kind != "settle" for b in [L.step(ctx(mode="dozing"))])
+    t[0] += 2; b = L.step(ctx(mode="dozing")); assert b is not None and b.kind == "settle"
+    for _ in range(600): t[0] += 1; assert L.step(ctx(mode="dozing", pose="rest")) is None
+
+def test_awake_at_rest_rises_and_never_settles():
+    L = life(); t[0] += 10
+    assert L.step(ctx(pose="rest")).kind == "rise"
+    for _ in range(600):
+        t[0] += 1; b = L.step(ctx())
+        assert b is None or b.kind != "settle"
+
+def test_a_limp_arm_gets_nothing():
+    L = life()
+    for _ in range(600): t[0] += 1; assert L.step(ctx(pose="limp")) is None
+
+def test_snapshot_says_mode_mood_and_when_the_next_idle_is():
+    L = life(); L.react("praise", ctx()); s = L.snapshot(ctx())
+    assert s["mode"] == "awake" and s["score"] > 0 and s["events"][0]["what"] == "praise" and "next" in s
 
 
 # ------------------------------------------------------------------------------- runner
