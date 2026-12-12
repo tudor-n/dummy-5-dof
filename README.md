@@ -34,8 +34,9 @@ from a web page: from the laptop, or from an old Galaxy Tab propped up next to i
 - **He has a life:** he moves on his own now and then (a slow breath, a glance, a yawn), and he has a
   mood that lasts: praise him and he's livelier for hours, scold him and he's smaller and slower.
   Three modes on the Personality page: Off, Dozing (the default: he sleeps at the rest pose and gets up
-  when you talk to him) and Awake. He never moves with a hand near him, while you're at the controls,
-  or at night.
+  when you talk to him) and Awake. He never moves on his own with a hand near him or while you're at
+  the controls, and in quiet hours (night, by default) he makes no idle moves, though he still gets
+  up and settles.
 - **Calibrate it properly:** a guided wizard takes each joint in turn (about ten minutes), so the
   maths matches the real servos to within millimetres.
 
