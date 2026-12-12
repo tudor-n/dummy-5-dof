@@ -39,8 +39,8 @@ GESTURES = {
     "huh": [(0.3, {"roll": 22, "down": -4}), (0.8, {"roll": 22, "down": -4}), (0.3, {})],
     # bad boy: sinks slowly, looks away, then comes back
     "sad": [(0.9, {"down": 13}), (0.6, {"down": 13, "base": -6}), (0.9, {"down": 13, "base": -6}), (1.0, {})],
-    # idle: a slow few-degree wrist pitch, like a breath (about 2.5 s at its tempo)
-    "breathe": [(0.5, {"down": 4}), (0.5, {})],
+    # idle: a slow few-degree wrist pitch, like a breath (2.5 s in all)
+    "breathe": [(1.25, {"down": 4}), (1.25, {})],
     # idle: a look to one side, a moment, and back
     "glance": [(0.4, {"base": 12}), (0.6, {"base": 12}), (0.4, {})],
     # idle: the wrist rolls twice, quick
@@ -48,9 +48,11 @@ GESTURES = {
     # excited: a little bounce
     "perk": [(0.15, {"down": -8}), (0.15, {"down": 6}), (0.15, {"down": -6}), (0.2, {})],
     # sleepy: head up slowly, hold, then sag
-    "yawn": [(0.8, {"down": -10}), (0.5, {"down": -10}), (0.6, {"down": 12}), (0.5, {})],
+    "yawn": [(0.8, {"down": -10}), (0.5, {"down": -10}), (0.9, {"down": 12}), (0.7, {})],
 }
-TEMPO = {"bow": 0.5, "sad": 0.35, "breathe": 0.4, "yawn": 0.4}   # x the gesture speed: the solemn ones move slowly
+TEMPO = {"bow": 0.5, "sad": 0.35, "breathe": 0.04, "yawn": 0.15}
+# x the joint speed (120 deg/s): the solemn ones move slowly. Keyframe seconds are only minimums, so
+# breathe and yawn get a very low tempo to make the travel itself take most of each keyframe.
 JOINT = {"base": 0, "down": 3, "roll": 4}
 DONE = {"nod": "nodded", "shake": "shook his head", "dance": "danced", "wave": "waved", "bow": "bowed",
         "huh": "tilted his head", "sad": "drooped",

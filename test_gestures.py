@@ -141,8 +141,21 @@ def test_vary_jitters_offsets_and_times_but_keeps_home_and_the_clap():
     assert a != b and len(a) == len(G.GESTURES["dance"])
     for (t0, o0), (t1, o1) in zip(G.GESTURES["dance"], a):
         assert 0.88 * t0 - 1e-9 <= t1 <= 1.12 * t0 + 1e-9 and set(o0) == set(o1)
+        for k, v in o0.items():
+            if k != "grip": assert 0.88 * abs(v) - 1e-9 <= abs(o1[k]) <= 1.12 * abs(v) + 1e-9 and o1[k] * v > 0, (k, v, o1[k])
         if "grip" in o0: assert o1["grip"] == o0["grip"]
         if not o0: assert o1 == {}
+
+
+def test_breathe_and_yawn_are_slow_and_smooth():
+    for name, lo, hi in (("breathe", 2.2, 3.0), ("yawn", 2.0, 4.0)):
+        speed = 120 * G.TEMPO[name]; prev = {}; total = 0.0
+        for secs, o in G.GESTURES[name]:
+            travel = max(abs(o.get(k, 0) - prev.get(k, 0)) for k in ("base", "down", "roll"))
+            total += max(secs, travel / speed)
+            if travel: assert travel / speed >= 0.6 * secs, (name, secs, travel / speed)
+            prev = o
+        assert lo <= total <= hi, (name, total)
 
 
 def test_vary_chains_gestures_and_plan_accepts_the_frames():
