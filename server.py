@@ -1856,6 +1856,8 @@ _APPY_BG = set()
 APPY_ON_UNMATCHED = None
 # async (body) -> None: where Tudor is, from Appy's cameras (POST /appy/presence). None: only stored.
 APPY_ON_PRESENCE = None
+APPY_TALK_INTENTS = ("appy_tease", "appy_praise")   # Appy's own words about DUMMY: never acted on as orders
+APPY_OWN_CMDS = tuple(GESTURE_FOR) + ("trick",)   # Appy's own orders: the spoken reactions (gestures) only
 
 def appy_bg(coro):
     t = asyncio.ensure_future(coro); _APPY_BG.add(t); t.add_done_callback(_APPY_BG.discard); return t
@@ -1913,6 +1915,14 @@ async def appy_say(req):
     if HEAR is None: return _appy_json({"ok": False, "kind": "error", "result": "DUMMY's voice module didn't load"})
     m = HEAR.matcher.match(text, need_wake=need_wake)
     base = {"kind": m["kind"], "cmd": m.get("cmd"), "id": None, "pending": False}
+    if m["kind"] == "command" and m.get("cmd") != "stop" and (
+            intent in APPY_TALK_INTENTS or (intent == "appy_own" and m.get("cmd") not in APPY_OWN_CMDS)):
+        # a dig or a compliment is talk, never an order ("he could pick up the pliers if he weren't
+        # such a puppy"); Appy's own orders are gestures only, never a pick, a carry or a move
+        m = {**m, "kind": "unknown", "cmd": None, "refused_cmd": m.get("cmd")}
+        if APPY_ON_UNMATCHED is None:
+            return _appy_json({**base, "ok": False, "result": "not an order: Appy's own words"
+                               + (" (Appy may only ask for gestures)" if intent == "appy_own" else "")})
     if m["kind"] != "command" and intent != "tudor_asked" and APPY_ON_UNMATCHED is not None:
         # not a command, but Appy meant something by it (a tease, praise): DUMMY's personality answers
         r = await APPY_ON_UNMATCHED(text, intent, m)

@@ -380,7 +380,7 @@ def test_the_intent_reaches_voice_act():
         real = sv.voice_act
         async def spy(cmd, say, arg=None, ev=None): seen.append(ev.get("intent")); return await real(cmd, say, arg, ev)
         sv.voice_act = spy
-        try: await _post(c, "/appy/say", {"text": "up", "intent": "appy_own"})
+        try: await _post(c, "/appy/say", {"text": "Dummy, wave", "intent": "appy_own"})
         finally: sv.voice_act = real
         assert seen == ["appy_own"]
     _run(go, live=True, limp=0)
@@ -446,6 +446,28 @@ def test_presence_rejects_a_bad_place_and_other_computers():
         assert sv.APPY.presence() == (None, None)
     _run(go)
     L = A.Link(Clock()); assert L.presence() == (None, None)
+
+
+def test_appys_own_words_are_never_orders_and_its_own_orders_only_gestures():
+    got = []
+    async def go(c):
+        r = await _post(c, "/appy/say", {"text": "Dummy, pick up the pliers, you puppy", "intent": "appy_tease"})
+        assert not r["ok"] and "not an order" in r["result"], r
+        r = await _post(c, "/appy/say", {"text": "Dummy, up 5 cm", "intent": "appy_own"})
+        assert not r["ok"] and "gestures" in r["result"], r
+        assert S.tgt == START and S.pick_task is None                  # nothing moved
+        r = await _post(c, "/appy/say", {"text": "Dummy, wave", "intent": "appy_own"})
+        assert r["ok"] and r["cmd"] == "hello", r
+        async def hook(text, intent, m): got.append((intent, m["kind"], m.get("refused_cmd"))); return "rolled his eyes", True
+        sv.APPY_ON_UNMATCHED = hook
+        try:
+            r = await _post(c, "/appy/say", {"text": "Dummy, put it down", "intent": "appy_praise"})
+            assert r["ok"] and r["result"] == "rolled his eyes", r     # the personality answers instead
+        finally: sv.APPY_ON_UNMATCHED = None
+        r = await _post(c, "/appy/say", {"text": "Dummy, stop", "intent": "appy_tease"})
+        assert r["ok"] and r["cmd"] == "stop", r                       # a stop is always a stop
+    _run(go, live=True, limp=0)
+    assert got and got[0][0] == "appy_praise" and got[0][1] == "unknown", got
 
 
 def test_only_this_computer():
