@@ -1738,8 +1738,10 @@ async def frame(req):
     # single JPEG, for browsers that cannot show the multipart MJPEG stream in an <img>
     # ?w=640&h=360 asks for a downscaled, lower-quality copy (the tablet shows the feed at exactly that size)
     # ?raw=1 is the camera frame without the drawings, 640 wide (Appy's presence: is Tudor at the bench?)
+    # ?raw=1&full=1 is the same at the camera's full size, quality 92 (Appy reads the whiteboard from it)
     if req.query.get("raw") == "1":
-        raw = V.raw_jpg() if V is not None else None
+        full = req.query.get("full") == "1"
+        raw = None if V is None else V.full_jpg() if full else V.raw_jpg()
         if raw is None: return web.Response(status=503, text="no frame")
         return web.Response(body=raw, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
     if V is None or V.jpg is None: return web.Response(status=503, text="no frame")
