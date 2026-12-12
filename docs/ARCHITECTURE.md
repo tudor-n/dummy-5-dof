@@ -56,11 +56,21 @@ before using it. `joint_angles()` returns only the four arm joints; wrist roll i
 separately by `roll_angle()` because it affects the tool offset but not the link chain.
 
 **Picking.** `start_pick` → `pick_seq`: open the gripper, set wrist roll from the object's
-jaw-closing angle, hover, descend strictly, close, lift back to hover, and **stay there
+jaw-closing angle, hover, descend straight down, close, lift straight back to hover, and **stay there
 holding it**, the gripper braked. `S.held` records what it holds and where it came from;
 the state broadcast carries it. It runs as a cancellable asyncio task (`S.pick_task`); STOP
 cancels it and brakes the gripper. `start_pick` refuses outright when the camera pose is
 unhealthy, and while something is already held. From the hold:
+
+**Straight down, straight up.** The descent, the lift and a put-down follow `vertical_path()`:
+an exact IK waypoint every 10 mm on the vertical line through the object, solved before anything
+moves, so a pick that can't finish never starts. It's solved from the bottom: the grasp at the
+pitch nearest `pick_pitch` (blank: as near straight down as reaches), then each height above at
+the pitch nearest the one below, never jumping more than 6°. One pitch can't do it: at hover
+height the wrist reaches only pitches 30-40° shallower than at the table, and the control loop
+interpolates joints, so the old two-point move swung the tool through an arc up to 14 mm off
+the line, into the object. `run_path()` moves on to the next waypoint without stopping, and
+the last 40 mm above the table go at 25 °/s.
 
 | Action | Does |
 |---|---|
