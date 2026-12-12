@@ -170,6 +170,8 @@ class Mood:
 # ---------------------------------------------------------------------------- what he does
 
 SETTLE_AFTER_S = 120.0           # Dozing: perched and left alone this long, then he settles
+CHATTY_IDLE_S = (20.0, 40.0)     # the chatty test mode: his own moves this far apart, whatever idle_every
+                                 # says. Only this gap changes: every gate, the hush and quiet hours stay
 
 REACTIONS = {
     "hello": [("any", ("wave",)), ("high", ("wave", "nod")), ("low", ("wave",))],
@@ -210,6 +212,7 @@ class Ctx:
     calm: bool = False           # Appy's focus (Part C)
     idle_every: float = 120.0
     placed: bool = False         # a person put the arm where it is (manual or spoken move): Dozing won't settle it
+    chatty: bool = False         # the chatty test mode (voice.json "chatty"): idle moves every CHATTY_IDLE_S
 
 
 class Life:
@@ -222,6 +225,7 @@ class Life:
         self._quiet_since = clock()          # last touch, reaction or rise (not Life's own idle moves)
         self._rest_told = False              # told to rest: Awake stays down until touched, spoken to or the mode changes
         self._mode = None                    # the mode step() last saw
+        self._chatty = False                 # the chatty test mode step() last saw
 
     def _bump(self):
         self._quiet_since = self.clock()
@@ -268,6 +272,7 @@ class Life:
         self._bump(); self._rest_told = False
 
     def _idle_gap(self, ctx):
+        if ctx.chatty: return self.rng.uniform(*CHATTY_IDLE_S)
         return ctx.idle_every * self.rng.uniform(0.5, 1.5)
 
     def _idle_names(self, ctx):
@@ -282,6 +287,8 @@ class Life:
         if ctx.mode != self._mode:
             if self._mode is not None: self._rest_told = False
             self._mode = ctx.mode
+        if ctx.chatty != self._chatty:       # switched: the next idle move is drawn again at the new pace
+            self._chatty = ctx.chatty; self._next_idle = None
         if ctx.mode == "off" or ctx.pose == "limp":
             return None
         now = self.clock()
@@ -311,5 +318,6 @@ class Life:
     def snapshot(self, ctx):
         s = self.mood.snapshot(ctx.quiet)
         s["mode"] = ctx.mode
+        s["chatty"] = ctx.chatty
         s["next"] = None if ctx.mode == "off" or self._next_idle is None else max(0.0, self._next_idle - self.clock())
         return s

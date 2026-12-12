@@ -1064,6 +1064,67 @@ def test_appy_wave_at_rest_reports_how_it_ended():
     _with_appy(go, life_mode="dozing")
 
 
+# --------------------------------------------------------------------------- the chatty test mode
+
+def test_chatty_test_mode_changes_only_how_soon_he_moves():
+    async def go():
+        clk = _Clock(); _alive(clk)
+        await _pass(clk, 45.0, step=1.0)
+        assert _idle() and not S.life_move, "moved within 45 s with idle_every 600"
+        assert sv.appy_state()["life_chatty"] is False
+        sv.HEAR.s["chatty"] = True
+        assert await _pass(clk, 45.0, step=1.0, until=lambda: S.life_move and S.gesture is not None), S.life_why
+        assert sv.appy_state()["life_chatty"] is True
+        assert await _wait(_idle, 15)
+    _run(go, life_mode="awake", idle_every=600.0)
+
+
+def test_chatty_test_mode_keeps_every_safety_gate():
+    """The same gates, the same answers, chatty or not: the hand check, the camera on his markers,
+    the hush after the controls, Live, the page, something held, a question asked."""
+    async def go():
+        clk = _Clock(); ht = _alive(clk)
+        await asyncio.sleep(0.3)
+        def gate(): return sv.life_gates(time.time())
+        conds = [
+            ("hand", lambda: setattr(ht, "hand", True), lambda: setattr(ht, "hand", False)),
+            ("camera away", lambda: setattr(sv.V, "pose_health", lambda: (False, "no markers")),
+                            lambda: setattr(sv.V, "pose_health", lambda: (True, ""))),
+            ("controls", lambda: setattr(S, "manual_at", time.time()), lambda: setattr(S, "manual_at", 0.0)),
+            ("Live off", lambda: setattr(S, "live", False), lambda: setattr(S, "live", True)),
+            ("no page", lambda: setattr(S, "clients", set()), None),
+            ("held", lambda: setattr(S, "held", {"name": "pliers"}), lambda: setattr(S, "held", None)),
+            ("asking", lambda: setattr(S, "voice_ask", object()), lambda: setattr(S, "voice_ask", None)),
+        ]
+        seen = {}
+        for chatty in (False, True):
+            sv.HEAR.s["chatty"] = chatty
+            assert gate() == "", (chatty, gate())
+            for name, on, off in conds:
+                pages = set(S.clients)
+                on(); await asyncio.sleep(0.25)
+                seen[(name, chatty)] = gate()
+                if off: off()
+                else: S.clients = pages
+                await asyncio.sleep(0.3); S.hand_at = 0.0          # (a hand gone counts after 3 s: not waited here)
+                await asyncio.sleep(0.15)
+                assert gate() == "", (name, chatty, gate())
+        for name, _, _ in conds:
+            assert seen[(name, False)] and seen[(name, False)] == seen[(name, True)], (name, seen)
+        # and in motion: a hand stops his own move, and quiet hours keep him still, chatty on
+        S.hand_at = 0.0
+        task = await _until_life_moves(clk)
+        ht.hand = True
+        assert await _wait(task.done, 1.0), "his move went on with a hand in view"
+        ht.hand = False; await asyncio.sleep(0.3); S.hand_at = 0.0
+        assert await _wait(lambda: not _idle(), 2)                              # he eases back...
+        assert await _wait(lambda: _idle() and _off(START[:5]) < 0.5, 15), S.cur  # ...to the perch
+        sv.HEAR.s["quiet_from"], sv.HEAR.s["quiet_to"] = 10, 13                 # Life's clock says 11:00
+        await asyncio.sleep(0.3)
+        assert not await _pass(clk, 300.0, step=2.0, until=lambda: not _idle()), "moved in quiet hours"
+    _run(go, life_mode="awake", idle_every=600.0, chatty=True)
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     fails = []

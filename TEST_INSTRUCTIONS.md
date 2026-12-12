@@ -581,6 +581,15 @@ still (`why still: ...`) or when his next move is due.
     goes to the perch (not the start pose) and stretches. Watch that move from the desk: it is a
     joint move at the slider's speed, as to the start pose before.
 
+**Watch him and Appy interact (chatty test mode).** Turn on **Chatty test** at the top of
+Voice -> Personality. The idle line turns amber and reads `CHATTY TEST: 20-40 s`. Set the mode
+to Awake (Dozing settles him on the desk after 2 min alone, and at rest he makes no idle moves),
+Live on, the camera on the arm. Talk to Appy and watch: his own moves come every 20 to 40 s,
+and Appy's commands cut them short at once. Check the safety is the same as in step 1 onwards:
+a hand in view stops him, touching the controls hushes him for 30 s, the camera turned away keeps
+him still, and quiet hours still win over chatty. Turn it off when you're done (it is saved in
+voice.json and stays on across restarts).
+
 ---
 
 

@@ -36,7 +36,8 @@ from a web page: from the laptop, or from an old Galaxy Tab propped up next to i
   Three modes on the Personality page: Off, Dozing (the default: he sleeps at the rest pose and gets up
   when you talk to him) and Awake. He never moves on his own with a hand near him or while you're at
   the controls, and in quiet hours (night, by default) he makes no idle moves, though he still gets
-  up and settles.
+  up and settles. For testing with Appy, a **Chatty test** switch on the same page brings his own
+  moves every 20 to 40 s; only the timing changes, every safety check stays.
 - **Calibrate it properly:** a guided wizard takes each joint in turn (about ten minutes), so the
   maths matches the real servos to within millimetres.
 

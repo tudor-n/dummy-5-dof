@@ -1776,6 +1776,10 @@ def life_setting(key, default, lo, hi):
     except (TypeError, ValueError): return default
     return v if lo <= v <= hi else default
 def life_quiet(): return (int(life_setting("quiet_from", 23, 0, 23)), int(life_setting("quiet_to", 8, 0, 23)))
+def life_chatty():
+    """The chatty test mode (Voice -> Personality, voice.json "chatty"): only the gap between his own
+    moves changes (life.CHATTY_IDLE_S); every gate, the hush and quiet hours stay as they are."""
+    return HEAR is not None and HEAR.s.get("chatty") is True
 
 # ---- life: moving on his own ----
 # Life (life.py) decides; the server decides whether it may. A move of his own starts only when every gate in
@@ -1841,7 +1845,8 @@ def life_ctx(why=None):
     """What Life needs to know now: may he move on his own (the gates), and where the arm is."""
     if why is None: why = life_gates(time.time())
     return life.Ctx(mode=life_mode(), can_move=not why, pose=life_pose(), quiet=life_quiet(),
-                    idle_every=life_setting("idle_every", 120.0, 30.0, 600.0), placed=S.life_placed)
+                    idle_every=life_setting("idle_every", 120.0, 30.0, 600.0), placed=S.life_placed,
+                    chatty=life_chatty())
 
 def life_hands(mode):
     """Keep the hand tracker looking, at LIFE_HAND_HZ, while life is on, there is a camera and he could move
@@ -2287,7 +2292,7 @@ def appy_state():
             "arm": "sim" if S.port is None else "up" if S.ser else "lost",
             "page_open": bool(S.clients), "busy": busy, "follow": S.follow,
             "moving": not own and max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) > 1.0,
-            "life_mode": life_mode(), "pose": pose, "own_move": own,
+            "life_mode": life_mode(), "pose": pose, "own_move": own, "life_chatty": life_chatty(),
             "held": (S.held["name"] or "something") if S.held else None,
             "voice_mode": HEAR.s["mode"] if HEAR is not None else "unavailable",
             "appy_mode": APPY.mode, "seq": APPY.seq}

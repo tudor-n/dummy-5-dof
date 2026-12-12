@@ -204,6 +204,51 @@ def test_dozing_never_settles_a_pose_you_placed_but_does_from_the_perch():
     L = life(); L.touch(); t[0] += 121                                          # a pose life itself left him in
     b = L.step(ctx(mode="dozing", pose="other", placed=False)); assert b is not None and b.kind == "settle"
 
+# ------------------------------------------------------------------------------- chatty test mode
+
+def _gaps(L, c, secs=3600):
+    """The seconds between his own moves over secs, stepping a second at a time."""
+    at = []
+    for _ in range(secs):
+        t[0] += 1
+        if L.step(c): at.append(t[0])
+    return [b - a for a, b in zip(at, at[1:])]
+
+def test_chatty_idles_every_20_to_40_s_and_normal_keeps_idle_every():
+    g = _gaps(life(), ctx(chatty=True))
+    assert len(g) >= 80 and min(g) >= 20 and max(g) <= 41, (len(g), min(g), max(g))
+    g = _gaps(life(), ctx(idle_every=120.0))
+    assert min(g) >= 60 and max(g) <= 181, (min(g), max(g))
+
+def test_switching_chatty_on_draws_the_next_idle_again():
+    L = life(); c = ctx(idle_every=600.0)
+    L.step(c); assert L.snapshot(c)["next"] > 40
+    c = ctx(idle_every=600.0, chatty=True)
+    L.step(c); assert 20 <= L.snapshot(c)["next"] <= 40 and L.snapshot(c)["chatty"] is True
+
+def test_chatty_keeps_every_no_of_the_normal_mode():
+    """Only the gap changes: quiet hours, calm, the server's gates, Off and a limp arm still mean nothing."""
+    for chatty in (False, True):
+        L = life(hour=2)
+        for _ in range(1800): t[0] += 1; assert L.step(ctx(chatty=chatty)) is None
+        for kw in (dict(calm=True), dict(can_move=False), dict(mode="off"), dict(pose="limp")):
+            L = life()
+            for _ in range(600): t[0] += 1; assert L.step(ctx(chatty=chatty, **kw)) is None, (chatty, kw)
+
+def test_chatty_settles_and_reacts_exactly_like_normal():
+    settled = {}
+    for chatty in (False, True):
+        L = life(); L.touch(); t0 = t[0]
+        while t[0] < t0 + 300:
+            t[0] += 1; b = L.step(ctx(mode="dozing", chatty=chatty))
+            if b and b.kind == "settle": settled[chatty] = t[0] - t0; break
+    assert settled[False] == settled[True] and 119 <= settled[True] <= 121, settled
+    a, b = life(), life()
+    for r in ("praise", "hello", "scold", "trick", "praise"):
+        x, y = a.react(r, ctx()), b.react(r, ctx(chatty=True))
+        assert (x.names, x.frames, x.size, x.tempo) == (y.names, y.frames, y.size, y.tempo), r
+
+
 # ------------------------------------------------------------------------------- runner
 
 def main():

@@ -499,7 +499,12 @@ through an injected `clock` and `wall`, and randomness through an injected `rand
 - The idle moves are the gestures `breathe` (a slow few-degree wrist pitch), `glance`, `fidget`,
   and for a lonely, lively or sleepy DUMMY a `wave` or a `yawn`; `perk` is a little bounce for
   good news. They run about every `idle_every` seconds (default 120, randomised x0.5 to x1.5),
-  and not at all in quiet hours (default 23:00 to 08:00).
+  and not at all in quiet hours (default 23:00 to 08:00). The **chatty test mode** (voice.json
+  `chatty`, the Personality page's Chatty test switch) draws that gap from 20 to 40 s instead
+  (`CHATTY_IDLE_S`), to watch him and Appy without long waits. It is the only thing it changes:
+  every gate below, the 30 s hush, the 20 deg/s pose changes, the settle after 2 min and the
+  reactions are the same, and quiet hours still win. Part A has no other timers that pace his
+  reactions to Appy (teases, praise and presence are Parts B and C).
 
 **server.py decides whether he may.** `life_gates()` runs these in order and the first one that
 fails is the reason (`why`) the page shows:
@@ -564,7 +569,7 @@ falls back to a default. If `life.py` can't load, `LIFE` is `None` and the perso
 before.
 
 **Settings** (`voice.json`, the Personality page): `life_mode` (`off`, `dozing`, `awake`),
-`idle_every` (30 to 600 s), `quiet_from` and `quiet_to` (hours 0 to 23). A hand-edited value
+`idle_every` (30 to 600 s), `quiet_from` and `quiet_to` (hours 0 to 23), `chatty` (true or false, off by default). A hand-edited value
 that isn't a number in range is read as its default (`life_setting()`), and without hearing
 (`HEAR` is `None`) life is off. The page also shows his mood bars
 (happy, energy, needs attention), the last events and, in plain words, why he's still right now or

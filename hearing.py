@@ -189,6 +189,7 @@ DEFAULTS = {
     "idle_every": 120.0,     # s between his own small moves, about (x0.5-1.5)
     "quiet_from": 23,        # quiet hours: asleep, no moves of his own
     "quiet_to": 8,
+    "chatty": False,         # testing: his own moves every 20-40 s (life.CHATTY_IDLE_S); every safety check the same
     "pick_confirm": True,    # a spoken pick hovers over what it found and waits for "yes"
 }
 
@@ -799,7 +800,7 @@ class Hearing:
             s[key] = value
         elif key == "idle_every": s[key] = round(max(30.0, min(600.0, float(value))), 1)
         elif key in ("quiet_from", "quiet_to"): s[key] = max(0, min(23, int(value)))
-        elif key in ("dry_run", "sounds", "personality", "dance_clap", "pick_confirm"): s[key] = bool(value)
+        elif key in ("dry_run", "sounds", "personality", "dance_clap", "pick_confirm", "chatty"): s[key] = bool(value)
         elif key == "forget":       # a learned alias: ["wake", text] or [command, text]
             kind, text = value
             if kind == "wake": s["wake_aliases"] = [a for a in s["wake_aliases"] if a != text]

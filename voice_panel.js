@@ -190,6 +190,8 @@
     ' <div id="vpgper" class="x" style="left:0;top:64px;width:664px;height:408px;display:none">',
     '  <div id="vper" class="x vrow" data-a="vper" style="left:16px;top:2px;width:260px"><span class="vrl">Personality</span><span class="sw s2" style="right:0;top:9px"><i></i></span></div>',
     '  <div id="vclap" class="x vrow" data-a="vclap" style="left:288px;top:2px;width:196px"><span class="vrl">Gripper clap</span><span class="sw s2" style="right:0;top:9px"><i></i></span></div>',
+    // testing: his own moves every 20-40 s, to watch him and Appy without long waits (only the timing changes)
+    '  <div id="vchat" class="x vrow" data-a="vchat" style="left:496px;top:2px;width:152px"><span class="vrl">Chatty test</span><span class="sw s2" style="right:0;top:9px"><i></i></span></div>',
     '  <div class="x lb" style="left:16px;top:66px">Try</div>',
     '  ' + tryButtons(),
     '  <div id="vglast" class="x vcv" style="left:60px;top:102px;width:588px;height:22px;font-size:13px;line-height:22px;overflow:hidden;white-space:nowrap"></div>',
@@ -237,6 +239,7 @@
     onInput: function (v) { txt($('vlidl'), 'about every ' + Math.round(v) + ' s'); }, onEnd: function (v) { set('idle_every', v); } });
   act('vper', { tap: function () { set('personality', !(VS && VS.settings.personality)); } });
   act('vclap', { tap: function () { set('dance_clap', !(VS && VS.settings.dance_clap)); } });
+  act('vchat', { tap: function () { set('chatty', !(VS && VS.settings.chatty)); } });
   act('vconf', { tap: function () { set('pick_confirm', !(VS && VS.settings.pick_confirm)); } });
   act('vlife', { tap: function (e) { set('life_mode', e.getAttribute('data-m')); } });
   act('vqh', { tap: function (e) {
@@ -402,7 +405,10 @@
     each(view.querySelectorAll('[data-a=vlife]'), function (e) { tog(e, 'on', on && e.getAttribute('data-m') == mode); tog(e, 'dis', !on); });
     each(view.querySelectorAll('[data-a=vqh]'), function (e) { tog(e, 'dis', !on); });
     tog($('vperch'), 'dis', !on);
-    var ie = cf.idle_every || 120; SL.idle_every.set(ie); if (SL.idle_every.drag == null) txt($('vlidl'), 'about every ' + Math.round(ie) + ' s');
+    var ie = cf.idle_every || 120; SL.idle_every.set(ie);
+    if (SL.idle_every.drag == null) txt($('vlidl'), cf.chatty ? 'CHATTY TEST: 20-40 s' : 'about every ' + Math.round(ie) + ' s');
+    A.cls($('vlidl'), 'x' + (cf.chatty ? ' vcv a' : ' m'));     // the test mode is on: in amber, in place of the interval
+    tog($('vchat'), 'on', !!cf.chatty);
     txt($('vqfv'), two(cf.quiet_from == null ? 0 : cf.quiet_from)); txt($('vqtv'), two(cf.quiet_to == null ? 0 : cf.quiet_to));
     var sc = on ? Math.max(-1, Math.min(1, L.score)) : 0, hw = Math.round(Math.abs(sc) * 85);
     pct($('lbh'), sc < 0 ? 85 - hw : 85, hw);
