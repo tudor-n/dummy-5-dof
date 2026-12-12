@@ -36,8 +36,10 @@ MOOD_EFFECT = {
 
 
 def in_quiet(hour, quiet):
-    """True if the hour is inside the quiet hours (start, end); wraps midnight, end excluded."""
+    """True if the hour is inside the quiet hours (start, end); wraps midnight, end excluded.
+    start == end means no quiet hours (not quiet all day)."""
     a, b = quiet
+    if a == b: return False
     return a <= hour < b if a < b else (hour >= a or hour < b)
 
 
@@ -136,15 +138,16 @@ class Mood:
                 "greeted": self.greeted, "events": list(self.events)}
 
     def load(self, d):
-        """Restore from dump(); anything missing or bad falls back to its default."""
+        """Restore from dump(); anything missing or bad falls back to its default. A stamp in the future
+        (the clock went back) counts as now, so nothing waits for it to come round again."""
         if not isinstance(d, dict):
             return
         now = self.clock()
         self.score = _num(d.get("score"), 0.0, -1.0, 1.0)
-        self._score_t = _num(d.get("score_t"), now, 0.0, float("inf"))
+        self._score_t = _num(d.get("score_t"), now, 0.0, now)
         self.grudge = _num(d.get("grudge"), 0.0, 0.0, 1.0)
-        self._grudge_t = _num(d.get("grudge_t"), now, 0.0, float("inf"))
-        self.last_touch = _num(d.get("last_touch"), now, 0.0, float("inf"))
+        self._grudge_t = _num(d.get("grudge_t"), now, 0.0, now)
+        self.last_touch = _num(d.get("last_touch"), now, 0.0, now)
         g = d.get("greeted")
         self.greeted = g if isinstance(g, str) else ""
         self.events.clear()

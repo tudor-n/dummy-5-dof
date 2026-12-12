@@ -166,6 +166,23 @@ def test_snapshot_says_mode_mood_and_when_the_next_idle_is():
 
 # ------------------------------------------------------------------------------- final review fixes
 
+def test_equal_quiet_hours_mean_no_quiet_hours():
+    assert not any(in_quiet(h, (8, 8)) for h in range(24))
+    assert not any(in_quiet(h, (0, 0)) for h in range(24))
+    L = life(hour=3); got = 0
+    for _ in range(1800):
+        t[0] += 1
+        if L.step(ctx(quiet=(8, 8))): got += 1
+    assert got >= 1, "from == to counted as quiet all day"
+
+def test_load_clamps_future_stamps_to_now():
+    m = mood(); now = t[0]
+    m.load({"score": 0.5, "score_t": now + 86400, "grudge": 0.5, "grudge_t": now + 86400, "last_touch": now + 86400})
+    assert m._score_t == now and m._grudge_t == now and m.last_touch == now, (m._score_t, m._grudge_t, m.last_touch, now)
+    t[0] += 8 * 3600
+    assert abs(m.score_now() - 0.25) < 1e-6 and abs(m.grudge_now() - 0.5 / 16) < 1e-6   # it decays from now, not from tomorrow
+    assert m.attention() == 1.0
+
 def test_awake_told_to_rest_stays_down_until_touched_spoken_to_or_the_mode_changes():
     for wake in ("touch", "react", "mode"):
         L = life(); t[0] += 10

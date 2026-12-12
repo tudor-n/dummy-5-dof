@@ -833,6 +833,60 @@ def test_dozing_never_settles_a_pose_you_placed_until_a_reaction():
         _run(go, life_mode="dozing", idle_every=600.0)
 
 
+def test_hand_edited_life_settings_never_break_a_spoken_reaction():
+    async def go():
+        sv.LIFE = _life()
+        assert sv.life_quiet() == (23, 8) and sv.life_ctx().idle_every == 120.0
+        r, ok = await sv.voice_act("praise", "good boy", None, {})
+        assert ok, r
+        await _done()
+    _run(go, quiet_from="late", quiet_to=None, idle_every="often")
+
+
+def test_without_hearing_life_is_off():
+    saved = sv.HEAR; sv.HEAR = None
+    try: assert sv.life_mode() == "off", sv.life_mode()
+    finally: sv.HEAR = saved
+
+
+def test_the_hand_check_runs_only_while_he_could_move():
+    async def go():
+        clk = _Clock(); ht = _alive(clk); ht.running = False
+        def stop(): ht.stops += 1; ht.running = False; ht.latest = None; ht.fresh = False   # as finger.HandTracker
+        ht.stop = stop
+        assert await _wait(lambda: ht.running, 1), S.life_why
+        page = next(iter(S.clients))
+        for why in ("Live off", "a limp joint", "no page"):
+            if why == "Live off": S.live = False
+            if why == "a limp joint": S.limp = 0x02
+            if why == "no page": sv.client_gone(page)
+            assert await _wait(lambda: not ht.running, 1), why
+            S.live, S.limp = True, 0; S.clients.add(page)
+            assert await _wait(lambda: ht.running, 1), why
+            at = list(S.cur); S.manual_at = 0.0; clk.t += 600.0                # a move is long due...
+            await asyncio.sleep(0.3)
+            assert S.life_why == "can't see hands" and _idle() and _off(at[:5]) < 0.01, (why, S.life_why, _idle(), at, S.cur)   # ...not before a fresh look
+            ht.fresh = True
+            await _until_life_moves(clk)
+            assert await _wait(lambda: _idle() and _off(START[:5]) < 0.5, 10), S.cur
+        sv.HEAR.s["life_mode"] = "off"
+        assert await _wait(lambda: not ht.running, 1)
+    _run(go, life_mode="awake", idle_every=30.0)
+
+
+def test_after_he_gets_up_undo_cant_jump_back_to_an_old_pose():
+    async def go():
+        rest = _rest(); S.cur, S.tgt = list(rest), list(rest)
+        old = list(START[:5]); old[0] = 120.0
+        S.voice_undo.clear(); S.voice_undo.append(old)                       # a spoken step from long ago
+        clk = _Clock(); _alive(clk); sv.REST_DESCENT_DPS = 60.0              # (only to keep the test short)
+        assert await _wait(lambda: not _idle(), 2), S.life_why
+        assert await _wait(lambda: _idle() and sv.life_pose() == "perch", 18), (S.tgt, S.life_why)
+        r, ok = await sv.voice_act("undo", "undo", None, {})
+        assert not ok and r == "nothing to undo" and sv.life_pose() == "perch", (r, S.tgt)
+    _run(go, life_mode="awake", idle_every=600.0)
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     fails = []

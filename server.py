@@ -1679,10 +1679,18 @@ REACTION_SOUND = {"yes": "ok", "no": "nope", "praise": "happy", "dance": "happy"
                   "scold": "sad", "trick": "happy"}
 
 # ---- life: the mood behind the reactions (life.py) ----
-def life_mode(): return HEAR.s.get("life_mode", "dozing") if HEAR is not None else "dozing"
-def life_quiet():
-    g = HEAR.s.get if HEAR is not None else (lambda k, d: d)
-    return (int(g("quiet_from", 23)), int(g("quiet_to", 8)))
+def life_mode():
+    """Off without hearing (no Personality page to turn him on or off); a hand-edited bad value is the default."""
+    if HEAR is None: return "off"
+    m = HEAR.s.get("life_mode", "dozing")
+    return m if m in ("off", "dozing", "awake") else "dozing"
+def life_setting(key, default, lo, hi):
+    """A number from voice.json, which may be edited by hand: anything not a number in lo..hi is the default."""
+    v = HEAR.s.get(key, default) if HEAR is not None else default
+    try: v = float(v)
+    except (TypeError, ValueError): return default
+    return v if lo <= v <= hi else default
+def life_quiet(): return (int(life_setting("quiet_from", 23, 0, 23)), int(life_setting("quiet_to", 8, 0, 23)))
 
 # ---- life: moving on his own ----
 # Life (life.py) decides; the server decides whether it may. A move of his own starts only when every gate in
@@ -1743,15 +1751,16 @@ def life_gates(now):
 def life_ctx(why=None):
     """What Life needs to know now: may he move on his own (the gates), and where the arm is."""
     if why is None: why = life_gates(time.time())
-    idle = HEAR.s.get("idle_every", 120.0) if HEAR is not None else 120.0
-    return life.Ctx(mode=life_mode(), can_move=not why, pose=life_pose(), quiet=life_quiet(), idle_every=float(idle),
-                    placed=S.life_placed)
+    return life.Ctx(mode=life_mode(), can_move=not why, pose=life_pose(), quiet=life_quiet(),
+                    idle_every=life_setting("idle_every", 120.0, 30.0, 600.0), placed=S.life_placed)
 
 def life_hands(mode):
-    """Keep the hand tracker looking, at LIFE_HAND_HZ, while life is on and there is a camera; made
-    lazily as follow_on() makes it. Stopped when life is off (unless follow uses it)."""
+    """Keep the hand tracker looking, at LIFE_HAND_HZ, while life is on, there is a camera and he could move
+    at all (a page open, Live on, no relaxed arm joint); made lazily as follow_on() makes it. Stopped
+    otherwise (unless follow uses it): MediaPipe is not run for nothing. Started again, it has no look yet,
+    so life_gates() says "can't see hands" until its first fresh one."""
     global HT, LIFE_HT_WHY
-    if mode == "off" or V is None:
+    if mode == "off" or V is None or not S.clients or not S.live or S.limp & 0x0F:
         if HT is not None and not S.follow and getattr(HT, "running", False):
             try: HT.stop()
             except Exception as e: print("hand tracker stop:", e)
@@ -1775,7 +1784,8 @@ def life_halt(msg):
     log(msg, "warn")
 
 def life_start(b):
-    if b.kind != "gesture": S.life_placed = False      # a pose change of his own (his gestures end where they began)
+    if b.kind != "gesture":     # a pose change of his own (his gestures end where they began)
+        S.life_placed = False; S.voice_undo.clear()     # "undo" must not jump back to a pose from before it
     S.voice_task = S.life_task = asyncio.create_task(life_run(b)); S.life_move = True
 
 async def life_run(b):
@@ -1863,6 +1873,7 @@ def life_rise_and(b):
     (steps, _, why), _ = plan_gesture(name, perch_servos() + [S.tgt[5]], b.size, b.frames)
     if steps is None: return no(f"no room to {verb} at the perch ({why})")
     voice_cancel()                      # (his own settle is held where it is)
+    S.voice_undo.clear()                # "undo" must not jump back down, or to a pose from before
     S.voice_task = S.rise_task = asyncio.create_task(life_rise_then(b))
     S.gesture_last = f"getting up to {verb}"
     return S.gesture_last, True
