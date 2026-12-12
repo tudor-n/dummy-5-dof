@@ -539,7 +539,7 @@ still (`why still: ...`) or when his next move is due.
    first, then dances. Say it again once he's up: he dances without rising.
 3. **Relax.** Say "Dummy, relax". He goes limp, and over the next 5 minutes nothing moves, in every mode.
 4. **Close the page.** Close every browser tab with the server running: nothing moves, even in
-   Awake. Reopen it: after the 30 s of hush he carries on.
+   Awake. Reopen it: he carries on as soon as the other gates allow it (the 30 s hush only applies if you touched the controls in the last 30 s).
 5. **Touch a slider.** Jog a joint (or press STOP). For the next 30 s nothing of his own moves, and
    the page says `you touched the controls`. Turning Live on does the same.
 6. **Late at night.** Set quiet hours to include now (the two hour steppers). No idle moves at

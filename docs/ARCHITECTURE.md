@@ -481,7 +481,7 @@ through an injected `clock` and `wall`, and randomness through an injected `rand
   `life_state.json`.
 - `Ctx` is what the server tells `Life` each time: the mode, whether every gate passed
   (`can_move`), the pose (`rest`, `perch`, `other` or `limp`), the quiet hours and `idle_every`.
-- `Behaviour` is what comes back: a `gesture`, a `rise` or a `settle`, with jittered keyframes
+- `Behaviour` is what comes back: a `gesture`, a `rise`, a `settle` or a `back` (the server's own ease-back to the perch after a hand stopped him), with jittered keyframes
   (`gestures.vary`), a size and a tempo shaped by the mood, and a `why` for the log and the page.
 - `Life.react()` picks a variant of a reaction (a hello is a wave, sometimes a wave and a nod; a
   low score gives a smaller, slower one; never the same variant twice running when there's a
@@ -520,7 +520,7 @@ gone 3 s he eases back to the perch, if the hand stopped him halfway somewhere, 
 
 **Rise, settle and the perch.** The **perch** is the awake pose life holds and gestures from: the
 start pose, unless you saved another with Voice > Personality > **Save perch here** (`setperch`,
-stored in `config.json` as `perch`). It's refused if the tool is lower than the top of the way
+stored in `config.json` as `perch`). It's refused while an arm joint is relaxed, and if the tool is lower than the top of the way
 down to rest, because `rise()` crosses from there to the perch. `rise()` is the reverse of
 `park()`: straight up through `rest_approach()`'s waypoints, then over to the perch. `settle` is
 a slow yawn and then `park(slow_all=True)`, so the whole way down is slow and he ends engaged.
