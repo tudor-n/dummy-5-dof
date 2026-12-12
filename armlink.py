@@ -87,7 +87,13 @@ def open_link(port):
     # fail soon, so it shows as lost like a pulled cable: write_timeout keeps a full send buffer from
     # wedging the 50 Hz control loop, and TCP_USER_TIMEOUT (Linux) drops the connection once data
     # has gone 3 s unacknowledged, long before the buffer would fill.
-    ser = serial.serial_for_url(port, timeout=0.1, write_timeout=0.5)
+    # pyserial's open() empties the input buffer right after connecting, and the arm sends its login
+    # challenge as soon as it accepts: one that came in first was thrown away, and the login then
+    # waited out LOGIN_S for it ("no login challenge"). A new connection has nothing stale to clear.
+    ser = serial.serial_for_url(port, timeout=0.1, write_timeout=0.5, do_not_open=True)
+    ser.reset_input_buffer = lambda: None
+    try: ser.open()
+    finally: del ser.reset_input_buffer
     sock = getattr(ser, "_socket", None)
     if sock is not None:
         sock.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)   # each "J ..." line leaves at once

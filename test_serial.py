@@ -10,6 +10,7 @@ server.py --wifi reaches it.
 import hashlib
 import hmac
 import os
+import select
 import socket
 import tempfile
 import threading
@@ -120,6 +121,15 @@ class FakeArm:
                 self.lines.append(ln)
                 if ln == b"GET": self.conn.sendall(self.reply)
 
+    def release(self):
+        """Close an arm nobody connected to. Its thread is waiting in accept(): connect once so it
+        returns, then close. Closing the listening socket alone leaves the thread to accept on
+        whatever socket gets the same file number next, the next test's arm, and steal its client."""
+        with socket.create_connection(self.ls.getsockname(), timeout=2):
+            t = time.time()
+            while self.conn is None and time.time() - t < 5: time.sleep(0.01)
+        self.ls.close()
+
     def drop(self):
         try: self.conn.shutdown(socket.SHUT_RDWR)
         except OSError: pass
@@ -144,7 +154,28 @@ def test_without_a_key_wifi_refuses_to_connect():
     try: S.connect_serial(arm.url, wait=2.0)
     except S.serial.SerialException as e: assert "isn't paired" in str(e)
     else: raise AssertionError("expected SerialException")
-    finally: arm.ls.close(); armlink.save_key(KEY)
+    finally: arm.release(); armlink.save_key(KEY)
+    assert arm.authed is None                             # no login came
+
+
+def test_a_challenge_that_comes_before_open_finishes_is_not_lost():
+    # The arm sends its challenge the moment it accepts; here it is in before pyserial's open() is
+    # done (as when this process is slow to be scheduled), and open() used to empty the input buffer.
+    from serial.urlhandler import protocol_socket
+    connect = protocol_socket.socket.create_connection
+    def connect_then_wait(*a, **k):
+        sock = connect(*a, **k)
+        select.select([sock], [], [], 2.0)                # the challenge is in
+        return sock
+    armlink.save_key(KEY)
+    arm = FakeArm(reply=b"S 1 2 3 4 5 6 E1\n")
+    protocol_socket.socket.create_connection = connect_then_wait
+    try:
+        t = time.time()
+        ser, pose = S.connect_serial(arm.url, wait=3.0)
+        assert pose == [1, 2, 3, 4, 5, 6] and time.time() - t < 2.0
+        ser.close()
+    finally: protocol_socket.socket.create_connection = connect; arm.drop()
 
 
 def test_a_revoked_key_is_refused():
@@ -270,10 +301,12 @@ def test_a_lost_link_is_reported_in_the_ui_log():
 
 
 def test_an_unreachable_arm_raises_serial_exception():
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()   # nothing listens here
-    try: S.connect_serial(f"socket://127.0.0.1:{port}", wait=1.0)
-    except S.serial.SerialException: pass
-    else: raise AssertionError("expected SerialException")
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]   # held, so nothing else
+    try:                                                                         # can listen here
+        try: S.connect_serial(f"socket://127.0.0.1:{port}", wait=1.0)
+        except S.serial.SerialException: pass
+        else: raise AssertionError("expected SerialException")
+    finally: s.close()
 
 
 if __name__ == "__main__":
