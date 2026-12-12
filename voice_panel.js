@@ -145,7 +145,35 @@
     return '<div class="x sl2" style="left:16px;top:' + t + 'px;width:200px;font-size:14px;line-height:18px;color:#fff">' + s[1] + '<br><span class="f" style="font-size:11px;line-height:14px">' + s[2] + '</span></div>' +
       A.hSliderHTML('vs_' + s[0], 228, t - 6, 330) + '<div id="vsv_' + s[0] + '" class="x m" style="left:568px;top:' + (t + 10) + 'px;width:80px;font-size:16px;line-height:20px;text-align:right"></div>';
   }
-  function perSliders() { var o = ''; each(PSLD, function (s, i) { o += sliderHTML(s, 140 + i * 64); }); return o; }
+  function perSliders() { var o = ''; each(PSLD, function (s, i) { o += sliderHTML(s, 138 + i * 50); }); return o; }
+  // life (life.py): mode, how often he moves on his own, quiet hours, his mood and why he is still
+  var LMODES = [['off', 'Off'], ['dozing', 'Dozing'], ['awake', 'Awake']];
+  var BARS = [['lbh', 'Happy'], ['lbe', 'Energy'], ['lba', 'Needs attention']];
+  var WHAT = { praise: 'praised', scold: 'scolded', thanks: 'thanked', hello: 'greeted', appy_tease: 'teased by Appy', appy_praise: 'praised by Appy' };
+  function stepHTML(id, l, t) {
+    var st = 'height:32px;line-height:30px;padding:0;width:32px;font-size:16px;letter-spacing:0';
+    return '<div class="x b" data-a="vqh" data-k="' + id + '" data-d="-1" style="left:' + l + 'px;top:' + t + 'px;' + st + '">' + A.MINUS + '</div>' +
+      '<div id="' + id + 'v" class="x m" style="left:' + (l + 34) + 'px;top:' + t + 'px;width:30px;font-size:15px;line-height:32px;text-align:center"></div>' +
+      '<div class="x b" data-a="vqh" data-k="' + id + '" data-d="1" style="left:' + (l + 66) + 'px;top:' + t + 'px;' + st + '">+</div>';
+  }
+  function lifeHTML() {
+    var o = '';
+    each(LMODES, function (m, i) { o += '<div class="x pl" data-a="vlife" data-m="' + m[0] + '" style="left:' + (16 + i * 102) + 'px;top:224px;width:96px">' + m[1] + '</div>'; });
+    o += '<div class="x" style="left:16px;top:276px;width:150px;font-size:14px;line-height:18px;color:#fff">Idle moves</div>' +
+      '<div id="vlidl" class="x m" style="left:150px;top:276px;width:158px;font-size:13px;line-height:18px;text-align:right"></div>' +
+      A.hSliderHTML('vs_idle_every', 16, 292, 292) +
+      '<div class="x" style="left:16px;top:344px;width:60px;font-size:14px;line-height:32px;color:#fff">Quiet</div>' +
+      stepHTML('vqf', 64, 344) + '<div class="x f" style="left:140px;top:344px;width:24px;font-size:13px;line-height:32px;text-align:center">to</div>' + stepHTML('vqt', 168, 344);
+    each(BARS, function (b, i) {
+      var t = 228 + i * 22;
+      o += '<div class="x lb" style="left:340px;top:' + (t + 2) + 'px">' + b[1] + '</div>' +
+        '<div class="x" style="left:476px;top:' + (t + 2) + 'px;width:172px;height:10px;border:1px solid #3a3a3a"><div id="' + b[0] + '" class="x" style="left:0;top:0;width:0;height:10px;background:#fff"></div>' +
+        (i == 0 ? '<div class="x" style="left:85px;top:-3px;width:1px;height:16px;background:#5c5c5c"></div>' : '') + '</div>';
+    });
+    o += '<div id="vlwhy" class="x" style="left:340px;top:298px;width:308px;height:18px;font-size:13px;line-height:18px;white-space:nowrap;overflow:hidden"></div>' +
+      '<div id="vlev" class="x vcv f" style="left:340px;top:320px;width:308px;height:48px;font-size:13px;line-height:16px;overflow:hidden;white-space:pre"></div>';
+    return '  ' + o + B('', 'vperch', 496, 2, 152, 'Save perch here');
+  }
   var TRY = [['nod', 'Nod'], ['shake', 'Shake'], ['dance', 'Dance'], ['wave', 'Wave'], ['bow', 'Bow'], ['huh', 'Huh?'], ['sad', 'Sad']];
   function tryButtons() { var o = ''; each(TRY, function (g, i) { o += B('', 'vgest', 60 + i * 84, 52, 78, g[1], ' data-g="' + g[0] + '"'); }); return o; }
   each(SLD, function (s, i) { h.push(sliderHTML(s, 4 + i * 74)); });
@@ -160,14 +188,14 @@
     ' </div>',
     // personality: nod, shake, dance (gestures.py; the server runs them)
     ' <div id="vpgper" class="x" style="left:0;top:64px;width:664px;height:408px;display:none">',
-    '  <div id="vper" class="x vrow" data-a="vper" style="left:16px;top:2px;width:300px"><span class="vrl">Personality</span><span class="vrh" style="left:104px">nods, waves, dances</span><span class="sw s2" style="right:0;top:9px"><i></i></span></div>',
-    '  <div id="vclap" class="x vrow" data-a="vclap" style="left:348px;top:2px;width:300px"><span class="vrl">Gripper clap</span><span class="vrh" style="left:112px">in the dance</span><span class="sw s2" style="right:0;top:9px"><i></i></span></div>',
+    '  <div id="vper" class="x vrow" data-a="vper" style="left:16px;top:2px;width:260px"><span class="vrl">Personality</span><span class="vrh" style="left:104px">nods, waves, dances</span><span class="sw s2" style="right:0;top:9px"><i></i></span></div>',
+    '  <div id="vclap" class="x vrow" data-a="vclap" style="left:288px;top:2px;width:196px"><span class="vrl">Gripper clap</span><span class="vrh" style="left:108px">in dance</span><span class="sw s2" style="right:0;top:9px"><i></i></span></div>',
     '  <div class="x lb" style="left:16px;top:66px">Try</div>',
     '  ' + tryButtons(),
     '  <div id="vglast" class="x vcv" style="left:60px;top:102px;width:588px;height:22px;font-size:13px;line-height:22px;overflow:hidden;white-space:nowrap"></div>',
     perSliders(),
-    '  <div class="x f" style="left:16px;top:270px;width:632px;font-size:14px;line-height:20px">What he reacts to, and every other command: the Commands page.</div>',
-    '  <div class="x f" style="left:16px;top:362px;width:632px;font-size:12px;line-height:16px">Needs Live on. Each gesture is small, starts from wherever the arm is and comes back to it, and shrinks or is skipped near the table or a joint limit. STOP ends it where it is.</div>',
+    lifeHTML(),
+    '  <div class="x f" style="left:16px;top:376px;width:632px;font-size:11px;line-height:14px">Needs Live on. Each gesture is small, starts from the arm\'s pose and returns to it, and shrinks near the table or a limit. STOP ends it. What he reacts to: the Commands page.</div>',
     ' </div>',
     '</div>',
     // microphone picker, over the whole tab
@@ -205,9 +233,17 @@
     SL[s[0]] = A.Slider($('vs_' + s[0]), { size: 330, thumb: 32, min: s[3], max: s[4], step: s[5],
       onInput: function (v) { txt($('vsv_' + s[0]), sv(s, v)); }, onEnd: function (v) { set(s[0], v / (s[8] || 1)); } });
   });
+  SL.idle_every = A.Slider($('vs_idle_every'), { size: 292, thumb: 32, min: 30, max: 600, step: 10,
+    onInput: function (v) { txt($('vlidl'), 'about every ' + Math.round(v) + ' s'); }, onEnd: function (v) { set('idle_every', v); } });
   act('vper', { tap: function () { set('personality', !(VS && VS.settings.personality)); } });
   act('vclap', { tap: function () { set('dance_clap', !(VS && VS.settings.dance_clap)); } });
   act('vconf', { tap: function () { set('pick_confirm', !(VS && VS.settings.pick_confirm)); } });
+  act('vlife', { tap: function (e) { set('life_mode', e.getAttribute('data-m')); } });
+  act('vqh', { tap: function (e) {
+    var k = e.getAttribute('data-k') == 'vqf' ? 'quiet_from' : 'quiet_to', v = VS && VS.settings[k];
+    if (v != null) set(k, (v + 24 + (+e.getAttribute('data-d'))) % 24);
+  } });
+  act('vperch', { tap: function () { send({ type: 'setperch' }); } });
   act('vgest', { tap: function (e) { send({ type: 'gesture', name: e.getAttribute('data-g') }); } });
   // push to talk: resent every 100 ms while held, like creep, so a lost release ends it after the server's 0.4 s
   var pttRep = null;
@@ -357,12 +393,37 @@
     show($('vforall'), any);
     tog($('vconf'), 'on', !!cf.pick_confirm);
   }
+  function pct(el, left, w) {       // a bar's fill: written only when it moved
+    var k = left + ',' + w; if (el._k === k) return; el._k = k; el.style.left = left + 'px'; el.style.width = w + 'px';
+  }
+  function two(n) { return (n < 10 ? '0' : '') + n; }
+  function renderLife(cf) {
+    var L = VS.life, on = !!L, mode = cf.life_mode || 'dozing';
+    each(view.querySelectorAll('[data-a=vlife]'), function (e) { tog(e, 'on', on && e.getAttribute('data-m') == mode); tog(e, 'dis', !on); });
+    each(view.querySelectorAll('[data-a=vqh]'), function (e) { tog(e, 'dis', !on); });
+    tog($('vperch'), 'dis', !on);
+    var ie = cf.idle_every || 120; SL.idle_every.set(ie); if (SL.idle_every.drag == null) txt($('vlidl'), 'about every ' + Math.round(ie) + ' s');
+    txt($('vqfv'), two(cf.quiet_from == null ? 0 : cf.quiet_from)); txt($('vqtv'), two(cf.quiet_to == null ? 0 : cf.quiet_to));
+    var sc = on ? Math.max(-1, Math.min(1, L.score)) : 0, hw = Math.round(Math.abs(sc) * 85);
+    pct($('lbh'), sc < 0 ? 85 - hw : 85, hw);
+    pct($('lbe'), 0, on ? Math.round(Math.max(0, Math.min(1, L.energy)) * 170) : 0);
+    pct($('lba'), 0, on ? Math.round(Math.max(0, Math.min(1, L.attention)) * 170) : 0);
+    var why = !on ? 'life is not available' : L.why ? 'why still: ' + L.why : mode == 'off' ? '' : 'free to move' + (L.next != null && mode != 'off' ? ', next in about ' + Math.round(L.next) + ' s' : '');
+    txt($('vlwhy'), why); A.cls($('vlwhy'), 'x' + (on && L.why ? ' vcv a' : ' f'));
+    var ev = '';
+    if (on) each(L.events.slice(0, 3), function (e) {
+      var d = new Date(e.t * 1000), sg = /\+$/.test(e.effect) ? '+' : '-';
+      ev += two(d.getHours()) + ':' + two(d.getMinutes()) + ' ' + (WHAT[e.what] || e.what) + ' (' + sg + ')\n';
+    });
+    txt($('vlev'), ev ? ev : on ? 'nothing yet' : '');
+  }
   function renderPer() {
     var cf = VS && VS.settings; if (!cf) return;
     tog($('vper'), 'on', !!cf.personality); tog($('vclap'), 'on', !!cf.dance_clap);
     each(view.querySelectorAll('[data-a=vgest]'), function (e) { tog(e, 'dis', !cf.personality); });
     each(PSLD, function (s) { SL[s[0]].set(cf[s[0]] * s[8]); if (SL[s[0]].drag == null) txt($('vsv_' + s[0]), sv(s, cf[s[0]] * s[8])); });
     var g = VS.gesture || {}, last = g.on ? 'moving...' : g.last || '';
+    renderLife(cf);
     txt($('vglast'), last); A.cls($('vglast'), 'x vcv' + (g.on ? '' : /^(didn't|no room)/.test(last) ? ' a' : last ? ' g' : ''));
   }
   function renderCmds() {

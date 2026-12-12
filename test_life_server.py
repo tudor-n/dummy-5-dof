@@ -137,6 +137,25 @@ def test_the_mood_never_pushes_the_gesture_speed_past_the_slider_ceiling():
     assert got["speed"] == 180.0, got      # the mood wanted more: the cap held it
 
 
+def test_voice_status_carries_life():
+    async def go():
+        sv.LIFE = _life()
+        sv.LIFE.mood.feed("praise")
+        S.life_why = "Live is off"
+        L = sv.voice_status()["life"]
+        for k in ("mode", "score", "energy", "attention", "grudge", "events", "next", "why"): assert k in L, (k, L)
+        assert L["events"][0]["what"] == "praise" and len(L["events"]) <= 5, L["events"]
+        assert L["why"] == "Live is off" and L["score"] > 0, L
+    _run(go)
+
+
+def test_voice_status_life_is_none_without_life():
+    async def go():
+        sv.LIFE = None
+        assert sv.voice_status()["life"] is None
+    _run(go)
+
+
 # --------------------------------------------------------------------------- moving on his own (Task 5)
 
 class _Clock:

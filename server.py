@@ -1300,6 +1300,11 @@ def voice_status():
     vs = HEAR.status(); vs["gesture"] = {"on": bool(S.gesture), "last": S.gesture_last}
     a = S.voice_ask
     vs["ask"] = {"what": a["what"], "left": round(max(0.0, a["until"] - time.time()), 1)} if a else None
+    vs["life"] = None
+    if LIFE is not None:        # his mood, for the Personality page; why = what keeps him still ('' = he may move)
+        try:
+            vs["life"] = LIFE.snapshot(life_ctx(S.life_why)); vs["life"]["events"] = vs["life"]["events"][:5]; vs["life"]["why"] = S.life_why
+        except Exception as e: log(f"Life: status failed ({type(e).__name__}: {e})", "warn")
     return vs
 
 def voice_replay():
