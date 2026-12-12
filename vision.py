@@ -923,9 +923,11 @@ class Vision:
         return {"x": float(np.median([p[0] for p in self.track])), "y": float(np.median([p[1] for p in self.track])),
                 "closing": d["closing"], "name": d["name"], "conf": d["conf"]}
 
-    def near(self, x, y, r, name=None):
-        """The detection nearest (x, y), within r mm and named `name` if given, or None."""
-        ds = [d for d in self.dets if (name is None or d["name"] == name) and math.hypot(d["x"] - x, d["y"] - y) <= r]
+    def near(self, x, y, r, name=None, skip=()):
+        """The detection nearest (x, y), within r mm, named `name` if given and not flagged with any of
+        `skip` (see _why_not), or None."""
+        ds = [d for d in self.dets if (name is None or d["name"] == name) and d.get("why") not in skip
+              and math.hypot(d["x"] - x, d["y"] - y) <= r]
         return min(ds, key=lambda d: math.hypot(d["x"] - x, d["y"] - y), default=None)
 
     def click_at(self, nu, nv):

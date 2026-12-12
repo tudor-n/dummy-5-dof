@@ -324,6 +324,23 @@ def test_a_miss_is_seen_whatever_name_the_detector_gives_it_now():
     assert any("PICK MISSED" in m for _, m in logs) and not any("PICK check" in m for _, m in logs), logs
 
 
+def test_the_arm_over_the_spot_is_not_the_object_still_there():
+    table = _Table(200.0, 30.0)
+    real = table.run
+    async def with_arm():                                  # once lifted, the arm itself is boxed over the spot
+        t = asyncio.create_task(real())
+        try:
+            while True:
+                if not table.on_table:
+                    sv.V.dets = [{"name": "metal tool", "conf": 0.8, "x": 205.0, "y": 28.0, "closing": None, "why": "arm"}]
+                    sv.V.dets_t = time.time()
+                await asyncio.sleep(0.02)
+        finally: t.cancel()
+    table.run = with_arm
+    logs = _pick_on(table)
+    assert any("PICK check" in m for _, m in logs) and not any("MISSED" in m for _, m in logs), logs
+
+
 def test_no_retries_means_one_try():
     table = _Table(200.0, 30.0, slips=99)
     logs = _pick_on(table, pick_retries=0)
