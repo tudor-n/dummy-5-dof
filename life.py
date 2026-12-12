@@ -185,6 +185,7 @@ OFF_GESTURE = {"yes": "nod", "no": "shake", "praise": "dance", "dance": "dance",
                "thanks": "bow", "scold": "sad", "huh": "huh", "wake": "nod"}
 OFF_TRICKS = ("nod", "shake", "wave", "bow", "dance")
 HIGH, LOW = 0.3, -0.3
+UNKNOWN = [("any", ("nod",))]         # a reaction we don't know nods, in every mode
 
 
 @dataclass
@@ -228,7 +229,7 @@ class Life:
         """A variant (when, names): mood-specific ones replace the plain ones; never the same twice
         in a row when there is a choice."""
         score = self.mood.score_now()
-        ok = [v for v in REACTIONS[reaction]
+        ok = [v for v in REACTIONS.get(reaction, UNKNOWN)
               if v[0] == "any" or (v[0] == "high" and score > HIGH) or (v[0] == "low" and score < LOW)]
         pool = [v for v in ok if v[0] != "any"] or ok
         last = self._last.get(reaction)

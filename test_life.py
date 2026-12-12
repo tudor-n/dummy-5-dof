@@ -106,8 +106,26 @@ def test_off_never_moves_on_its_own():
     assert L.step(ctx(mode="off")) is None
 
 def test_nothing_unprompted_when_the_server_says_no():
-    L = life(); t[0] += 3600
-    assert L.step(ctx(can_move=False)) is None
+    L = life(); assert L.step(ctx()) is None
+    due = t[0] + L.snapshot(ctx())["next"]
+    while t[0] < due - 2: t[0] += 1; assert L.step(ctx()) is None
+    for _ in range(10): t[0] += 1; assert L.step(ctx(can_move=False)) is None     # at and after the due time
+    assert t[0] > due and L.step(ctx()) is None                                   # dropped, not queued
+    for _ in range(400):
+        t[0] += 1
+        if L.step(ctx()): return
+    assert False, "a move never fired again"
+
+def test_dozing_idle_moves_dont_delay_settling():
+    L = life(); L.touch(); t0 = t[0]; idles = 0; settled = None
+    while settled is None and t[0] < t0 + 300:
+        t[0] += 1; b = L.step(ctx(mode="dozing", idle_every=30.0))
+        if b and b.kind == "settle": settled = t[0] - t0
+        elif b and t[0] < t0 + 120: idles += 1
+    assert idles >= 1 and settled is not None and 119 <= settled <= 121, (idles, settled)
+
+def test_an_unknown_reaction_nods_in_every_mode():
+    for m in ("off", "awake"): assert life().react("bogus", ctx(mode=m)).names == ("nod",)
 
 def test_awake_idles_about_every_idle_every_seconds_with_small_gestures():
     L = life(); got = []
