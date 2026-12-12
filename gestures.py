@@ -39,13 +39,37 @@ GESTURES = {
     "huh": [(0.3, {"roll": 22, "down": -4}), (0.8, {"roll": 22, "down": -4}), (0.3, {})],
     # bad boy: sinks slowly, looks away, then comes back
     "sad": [(0.9, {"down": 13}), (0.6, {"down": 13, "base": -6}), (0.9, {"down": 13, "base": -6}), (1.0, {})],
+    # idle: a slow few-degree wrist pitch, like a breath (about 2.5 s at its tempo)
+    "breathe": [(0.5, {"down": 4}), (0.5, {})],
+    # idle: a look to one side, a moment, and back
+    "glance": [(0.4, {"base": 12}), (0.6, {"base": 12}), (0.4, {})],
+    # idle: the wrist rolls twice, quick
+    "fidget": [(0.15, {"roll": 12}), (0.15, {"roll": -12}), (0.15, {"roll": 12}), (0.15, {"roll": -12}), (0.15, {})],
+    # excited: a little bounce
+    "perk": [(0.15, {"down": -8}), (0.15, {"down": 6}), (0.15, {"down": -6}), (0.2, {})],
+    # sleepy: head up slowly, hold, then sag
+    "yawn": [(0.8, {"down": -10}), (0.5, {"down": -10}), (0.6, {"down": 12}), (0.5, {})],
 }
-TEMPO = {"bow": 0.5, "sad": 0.35}   # x the gesture speed: the solemn ones move slowly
+TEMPO = {"bow": 0.5, "sad": 0.35, "breathe": 0.4, "yawn": 0.4}   # x the gesture speed: the solemn ones move slowly
 JOINT = {"base": 0, "down": 3, "roll": 4}
 DONE = {"nod": "nodded", "shake": "shook his head", "dance": "danced", "wave": "waved", "bow": "bowed",
-        "huh": "tilted his head", "sad": "drooped"}
+        "huh": "tilted his head", "sad": "drooped",
+        "breathe": "breathed", "glance": "glanced around", "fidget": "fidgeted", "perk": "perked up", "yawn": "yawned"}
 VERB = {"nod": "nod", "shake": "shake his head", "dance": "dance", "wave": "wave", "bow": "bow",
-        "huh": "tilt his head", "sad": "droop"}
+        "huh": "tilt his head", "sad": "droop",
+        "breathe": "breathe", "glance": "glance around", "fidget": "fidget", "perk": "perk up", "yawn": "yawn"}
+
+
+def vary(names, rng, amount=0.12):
+    """The keyframes of each named gesture, one after another, every offset and duration scaled by
+    its own factor in [1-amount, 1+amount] so no two are alike. Home ({}) stays home and the
+    gripper is never jittered (the clap must stay symmetric)."""
+    def f(): return rng.uniform(1 - amount, 1 + amount)
+    out = []
+    for name in names:
+        for t, o in GESTURES[name]:
+            out.append((t * f(), {k: (v if k == "grip" else v * f()) for k, v in o.items()}))
+    return out
 
 
 def _servo(home, offsets, joints, down_sign, scale):
@@ -59,7 +83,7 @@ def _servo(home, offsets, joints, down_sign, scale):
     return s
 
 
-def plan(name, home, joints, tip_z, floor_z, size=1.0, clap=True):
+def plan(name, home, joints, tip_z, floor_z, size=1.0, clap=True, frames=None):
     """Keyframes for one gesture from pose `home` (6 servo values).
 
     joints   the calibration (config.json "joints": zero/sign/gain/min/max)
@@ -67,7 +91,7 @@ def plan(name, home, joints, tip_z, floor_z, size=1.0, clap=True):
     floor_z  the lowest the tool may go, mm (the table + FLOOR_MM)
     Returns (steps, scale, why): steps is [(seconds, [6 servo targets])] with the gripper None
     where it isn't touched, ending at `home`; or None with why it can't fit anywhere near here."""
-    frames = [(t, o) for t, o in GESTURES[name] if clap or "grip" not in o]
+    frames = [(t, o) for t, o in (frames if frames is not None else GESTURES[name]) if clap or "grip" not in o]
     # A gesture that uses the gripper sets it in every keyframe: back to the 90 brake unless that
     # keyframe claps, so the 360 servo is never left driving into its stop.
     grips = any("grip" in o for _, o in frames)

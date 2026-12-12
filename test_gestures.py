@@ -123,6 +123,36 @@ def test_size_scales_the_motion():
     assert abs(big[0][1][0] - START[0]) > 2.5 * abs(small[0][1][0] - START[0])
 
 
+def test_the_new_idle_gestures_fit_at_the_start_pose_and_end_home():
+    for name in ("breathe", "glance", "fidget", "perk", "yawn"):
+        steps, scale, why = plan(name)
+        assert steps and scale == 1.0, (name, why)
+        assert steps[-1][1][:5] == START[:5]
+
+
+def test_idle_gestures_are_small():
+    for name in ("breathe", "glance", "fidget"):
+        for _, o in G.GESTURES[name]: assert all(abs(v) <= 15 for k, v in o.items()), name
+
+
+def test_vary_jitters_offsets_and_times_but_keeps_home_and_the_clap():
+    import random
+    a = G.vary(("dance",), random.Random(1)); b = G.vary(("dance",), random.Random(2))
+    assert a != b and len(a) == len(G.GESTURES["dance"])
+    for (t0, o0), (t1, o1) in zip(G.GESTURES["dance"], a):
+        assert 0.88 * t0 - 1e-9 <= t1 <= 1.12 * t0 + 1e-9 and set(o0) == set(o1)
+        if "grip" in o0: assert o1["grip"] == o0["grip"]
+        if not o0: assert o1 == {}
+
+
+def test_vary_chains_gestures_and_plan_accepts_the_frames():
+    import random
+    fr = G.vary(("wave", "nod"), random.Random(3))
+    assert len(fr) == len(G.GESTURES["wave"]) + len(G.GESTURES["nod"])
+    steps, scale, why = plan("wave", frames=fr)
+    assert steps and steps[-1][1][:5] == START[:5], why
+
+
 # --------------------------------------------------------------------------- server: against the control loop
 
 class _Ser:
