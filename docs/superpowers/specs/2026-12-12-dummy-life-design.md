@@ -259,6 +259,17 @@ Built on the Appy link (`feat/appy-link`): plain HTTP, Appy never in `S.clients`
 - `{"kind": "live", "on"}` events on every Live change.
 - `/appy/*` answers only on localhost.
 
+More from the link's review, which Parts B and C must respect:
+- While Appy is talking (`POST /appy/talking`) and for 3 s after, `voice_event` drops what DUMMY's
+  ear hears, except a stop (`APPY.echo()`). Life is fed from `voice_act`, after that filter, so it
+  never reacts to Appy's own voice. Anything life reads from the ear directly must check
+  `APPY.echo()` too.
+- A job cut short by STOP or Live off is reported `ok: false` (`Link.interrupted`). A `report` about
+  an interrupted job must not read as a success.
+- `JOB_LINE` matches only the relax lines. Life's log lines are not job outcomes and need no
+  matching prefix.
+- In dry run, `/appy/say` answers `ok: false`.
+
 Appy's build today sends only `tudor_asked`. `appy_own`, `appy_tease` and `appy_praise` are reserved
 for Appy to start sending later. DUMMY's side handles all four from the start.
 
