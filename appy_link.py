@@ -25,6 +25,9 @@ DEDUPE_S = 3.0          # the same command from the other ear within this long i
 ECHO_S = 3.0            # after Appy stops talking, DUMMY's ear may still be transcribing his voice
 TALK_MAX_S = 60.0       # a "talking" Appy never ended (it crashed mid-sentence) stops counting after this
 MODES = ("banter", "focus")
+# Where Tudor is, in Appy's own place names (Appy: presence/places.py)
+PLACES = ("desk", "workbench", "doorway", "corner", "out", "unknown")
+PRESENCE_STALE_S = 120.0  # Appy resends every 60 s; older than this, his place is unknown
 
 # The log lines that tell how a job went. Anything else (the camera pose health, follow, serial noise)
 # may be logged while a pick runs and says nothing about it.
@@ -62,6 +65,7 @@ class Link:
         self.live_was = False               # Live as last seen by the control loop (server.appy_live_tick); boots off
         self.talk_from = None               # Appy started talking (POST /appy/talking), or None
         self.talk_end = float("-inf")       # ... and when he stopped
+        self._presence = (None, None)       # (Appy's last POST /appy/presence body, when it came)
         self.stops = 0                      # STOPs and Live-offs so far: a job that saw one didn't finish
         self.stop_why = ""
 
@@ -75,6 +79,15 @@ class Link:
         return self.last_seen is not None and now - self.last_seen <= APPY_ALIVE_S
 
     routing = alive          # Appy routes the ear exactly while it is there
+
+    # ---------- where Tudor is (from Appy's cameras) ----------
+    def set_presence(self, body, now=None):
+        with self.lock: self._presence = (dict(body), self.clock() if now is None else now)
+
+    def presence(self):
+        """(body, received_at) as Appy last sent it, or (None, None). Whoever reads it decides how
+        old is too old (PRESENCE_STALE_S)."""
+        with self.lock: return self._presence
 
     # ---------- Appy's own voice ----------
     def talking(self, on, now=None):

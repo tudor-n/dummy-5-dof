@@ -1854,6 +1854,8 @@ _APPY_BG = set()
 # async (text, intent, match) -> (result, ok) or None: a phrase from Appy that isn't a command, with an
 # intent other than "tudor_asked" ("appy_tease", "appy_praise", ...). None: answered as unknown.
 APPY_ON_UNMATCHED = None
+# async (body) -> None: where Tudor is, from Appy's cameras (POST /appy/presence). None: only stored.
+APPY_ON_PRESENCE = None
 
 def appy_bg(coro):
     t = asyncio.ensure_future(coro); _APPY_BG.add(t); t.add_done_callback(_APPY_BG.discard); return t
@@ -2007,6 +2009,24 @@ async def appy_talking(req):
     APPY.talking(bool((await _appy_body(req)).get("on")))
     return _appy_json({"ok": True})
 
+async def appy_presence(req):
+    """POST {place, first_today, away_s, t}: where Tudor is, in Appy's place names (desk, workbench,
+    doorway, corner, out, unknown), on every change, every arrival, and every 60 s. Stored for DUMMY's
+    personality (APPY.presence()), then handed to APPY_ON_PRESENCE if set."""
+    if not _appy_local(req): return _appy_json({"ok": False, "result": "Appy only, from this computer"}, 403)
+    b = await _appy_body(req)
+    if b.get("place") not in appy_link.PLACES:
+        return _appy_json({"ok": False, "result": f"place must be one of {', '.join(appy_link.PLACES)}"}, 400)
+    away = b.get("away_s")
+    body = {"place": b["place"], "first_today": bool(b.get("first_today")),
+            "away_s": float(away) if isinstance(away, (int, float)) else None,
+            "t": float(b["t"]) if isinstance(b.get("t"), (int, float)) else time.time()}
+    APPY.set_presence(body)
+    if APPY_ON_PRESENCE is not None:
+        try: await APPY_ON_PRESENCE(body)
+        except Exception as e: log(f"Appy: the presence hook failed: {type(e).__name__}: {e}", "warn")
+    return _appy_json({"ok": True})
+
 async def appy_state_handler(req):
     if not _appy_local(req): return _appy_json({"ok": False, "result": "Appy only, from this computer"}, 403)
     return _appy_json(appy_state())
@@ -2033,6 +2053,7 @@ def add_appy_routes(app):
     app.router.add_post("/appy/sleep", appy_sleep)
     app.router.add_post("/appy/stop", appy_stop)
     app.router.add_post("/appy/talking", appy_talking)
+    app.router.add_post("/appy/presence", appy_presence)
 
 
 def main():

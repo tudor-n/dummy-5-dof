@@ -28,6 +28,7 @@ are in Appy's `docs/superpowers/specs/2026-12-12-robots-design.md`.
 | `POST /appy/wake` | Live on (or Wake all if it already was), the start pose, then the wake-up stretch. Refused if no page is open. |
 | `POST /appy/sleep` | Park on the desk, then go limp (the spoken relax). The `done` event is ok only if DUMMY ended limp. |
 | `POST /appy/stop` | STOP. |
+| `POST /appy/presence {place, first_today, away_s, t}` | Where Tudor is, from Appy's cameras, in Appy's place names: `desk`, `workbench`, `doorway`, `corner`, `out`, `unknown` (any other place: 400). Sent on every change, every arrival (with `first_today` and `away_s`; otherwise false/null), and every 60 s; older than 120 s means unknown. Stored (`APPY.presence()`) and handed to `server.APPY_ON_PRESENCE` (DUMMY's personality) if set. |
 | `POST /appy/talking {on}` | Appy started (or stopped) talking. Until 3 s after it stops, DUMMY's own ear ignores what it hears (it's Appy's voice, "Dummy, put it down" in a reply), apart from a stop. A "talking" never ended stops counting after 60 s. |
 | `GET /appy/events?since=N&mode=banter\|focus&wait=S` | A long poll (at most 5 s): `{seq, events}`. Each poll also tells DUMMY that Appy is there, and which mode it is in. |
 

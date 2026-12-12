@@ -418,6 +418,36 @@ def test_the_ear_ignores_appys_voice_but_not_a_stop():
     _run(go, live=True, limp=0)
 
 
+def test_presence_is_stored_and_handed_to_the_hook():
+    got = []
+    async def go(c):
+        async def hook(body): got.append(body)
+        sv.APPY_ON_PRESENCE = hook
+        try:
+            r = await _post(c, "/appy/presence", {"place": "workbench", "first_today": True, "away_s": 3600.5, "t": 1765540000.0})
+            assert r == {"ok": True}, r
+        finally: sv.APPY_ON_PRESENCE = None
+        body, at = sv.APPY.presence()
+        assert body == {"place": "workbench", "first_today": True, "away_s": 3600.5, "t": 1765540000.0}, body
+        assert at is not None and got == [body]
+        await _post(c, "/appy/presence", {"place": "out"})            # no hook: still stored
+        assert sv.APPY.presence()[0]["place"] == "out" and sv.APPY.presence()[0]["away_s"] is None
+    _run(go)
+    assert len(got) == 1
+
+
+def test_presence_rejects_a_bad_place_and_other_computers():
+    async def go(c):
+        r = await c.post("/appy/presence", json={"place": "bench"})
+        assert r.status == 400
+        assert sv.APPY.presence() == (None, None)
+        far = type("R", (), {"remote": "10.0.0.7"})()                  # another computer on the network
+        assert (await sv.appy_presence(far)).status == 403
+        assert sv.APPY.presence() == (None, None)
+    _run(go)
+    L = A.Link(Clock()); assert L.presence() == (None, None)
+
+
 def test_only_this_computer():
     assert sv._appy_local(type("R", (), {"remote": "127.0.0.1"})())
     assert not sv._appy_local(type("R", (), {"remote": "192.168.0.40"})())
