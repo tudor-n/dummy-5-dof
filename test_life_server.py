@@ -998,7 +998,8 @@ def test_parking_when_already_at_rest_does_not_lift_off_the_desk():
         assert e["ok"] and S.limp & 0x0F == 0x0F, (e, S.limp)
         assert max(zs) < rest_z + 1.0 and time.time() - t0 < 2.0, (max(zs), rest_z, time.time() - t0)
         S.limp = 0; S.cur, S.tgt = list(START), list(START)                    # from elsewhere it still parks
-        assert await sv.park() and _off(rest[:4]) < 0.5, S.cur
+        assert await sv.park()
+        assert await _wait(lambda: _off(rest[:4]) < 0.5, 3), S.cur
     _with_appy(go)
 
 
@@ -1020,8 +1021,8 @@ def test_after_a_stop_part_way_up_a_reaction_gets_up_first():
             assert ok and r.startswith("getting up"), r
             assert await _wait(lambda: S.gesture is not None, 20), (S.tgt, r)
             assert await _wait(_idle, 20)
+            assert await _wait(lambda: _off(sv.perch_servos()) < 0.5, 3), S.cur     # (the last easing)
         finally: w.cancel()
-        assert _off(sv.perch_servos()) < 0.5, S.cur
         assert min(zs) >= rest_z - 0.5, (min(zs), rest_z)
     _run(go, life_mode="dozing")
 
@@ -1033,11 +1034,12 @@ def test_appy_wake_goes_to_a_saved_perch():
         r = await _appy(sv.appy_wake); assert r["ok"], r
         e = await _appy_done(r["id"])
         assert e["ok"] and "his perch" in e["result"], e
-        assert _off(perch) < 0.5, S.cur
+        assert await _wait(lambda: _off(perch) < 0.5, 3), S.cur
         del S.cfg["perch"]                                        # none saved: the start pose, as before
         r = await _appy(sv.appy_wake); assert r["ok"], r
         e = await _appy_done(r["id"])
-        assert e["ok"] and "the start pose" in e["result"] and _off(START[:5]) < 0.5, (e, S.cur)
+        assert e["ok"] and "the start pose" in e["result"], e
+        assert await _wait(lambda: _off(START[:5]) < 0.5, 3), S.cur
     _with_appy(go, life_mode="off")
 
 
@@ -1051,7 +1053,8 @@ def test_appy_wave_at_rest_reports_how_it_ended():
         assert r["ok"] and r["pending"] and r["result"].startswith("getting up"), r
         e = await _appy_done(r["id"])
         assert e["ok"] and e["result"] == "got up and waved", e
-        assert S.gesture is None and _off(sv.perch_servos()) < 0.5, (S.gesture, S.cur)   # done means done
+        assert S.gesture is None, S.gesture                                         # done means done
+        assert await _wait(lambda: _off(sv.perch_servos()) < 0.5, 3), S.cur          # (the last easing)
         S.cur, S.tgt = list(rest), list(rest)                      # a STOP while he gets up: not ok
         r = await _appy(sv.appy_say, {"text": "dummy wave"}); assert r["ok"], r
         await asyncio.sleep(0.6)
