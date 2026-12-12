@@ -225,9 +225,16 @@ class Vision:
         self.ae = {"running": False, "last": None}
 
     # ---------- persistence ----------
+    # the top-level sections this class reads and writes; anything else in vision.json (hand
+    # measurements, a newer branch's data) is kept as it is and written back by save()
+    KNOWN = ("markers", "touched", "measured", "settings", "roll", "tape", "aruco_mm", "vocab")
+
     def _load(self):
+        self.extra, self.extra_settings = {}, {}
         try:
             d = json.loads(self.file.read_text())
+            self.extra = {k: v for k, v in d.items() if k not in self.KNOWN}
+            self.extra_settings = {k: v for k, v in d.get("settings", {}).items() if k not in DEFAULT_SETTINGS}
             self.markers = {int(k): v for k, v in d.get("markers", self.markers).items()}
             self.touched = {int(k): v for k, v in d.get("touched", {}).items()}
             self.measured = bool(d.get("measured", False))
@@ -242,9 +249,15 @@ class Vision:
             print("vision.json unreadable, using defaults:", e)
 
     def save(self):
-        self.file.write_text(json.dumps({"markers": self.markers, "touched": self.touched, "measured": self.measured,
-                                         "settings": self.s, "roll": self.roll, "tape": self.tape,
-                                         "aruco_mm": self.aruco_mm, "vocab": self.vocab}, indent=2))
+        """Write vision.json. Sections and settings this class doesn't know are written back as they
+        were read: save() used to drop them, and the first setting changed in the UI silently deleted
+        the hand-measured "cartesian" block. Written to a temporary file and renamed into place, so a
+        crash mid-write can't leave half a calibration behind."""
+        d = {"markers": self.markers, "touched": self.touched, "measured": self.measured,
+             "settings": {**self.extra_settings, **self.s}, "roll": self.roll, "tape": self.tape,
+             "aruco_mm": self.aruco_mm, "vocab": self.vocab, **self.extra}
+        tmp = self.file.with_name(self.file.name + ".tmp")
+        tmp.write_text(json.dumps(d, indent=2)); os.replace(tmp, self.file)
 
     def set_setting(self, key, val):
         if key not in DEFAULT_SETTINGS: return
