@@ -607,6 +607,12 @@ VERIFY_MM = 40.0       # a detection this close to where the object was means th
 VERIFY_ROUNDS = 3      # fresh detection rounds looked at after the lift
 VERIFY_S = 4.0         # ...within this long
 
+def can_pick(x, y):
+    """Whether a pick could go straight down onto (x, y) with the current pick settings. Vision asks, from
+    its detection thread, so a detection out of reach is shown as such and never becomes the target."""
+    s = V.s; tz = V.table_z(x, y)
+    return vertical_path(x, y, max(s["z_floor"], tz + s["z_grasp_offset"]), tz + s["hover"], s["pick_pitch"]) is not None
+
 async def verify_grasp(x, y, name, since):
     """After the lift: "missed" when the camera still sees `name` where it was picked from in most of
     VERIFY_ROUNDS fresh detection rounds (taken after `since`), "held" when it mostly doesn't, None when
@@ -1046,7 +1052,7 @@ async def control_loop():
                 serial_send(S.cur)
                 last_sent = list(S.cur)
         if V is not None:   # feed the camera overlay with where the arm thinks its tip is
-            tip = fk(S.cur, S.cfg)[0][-1]; V.tip_cur = tip; V.tip_tgt = fk(S.tgt, S.cfg)[0][-1]
+            pts = fk(S.cur, S.cfg)[0]; tip = pts[-1]; V.tip_cur = tip; V.tip_tgt = fk(S.tgt, S.cfg)[0][-1]; V.arm_pts = pts
             g = S.cfg["joints"][4].get("gain", 1.0) or 1.0
             V.jaw_deg = (math.degrees(math.atan2(tip[1], tip[0])) + jaw_rel(S.cur[4], V.roll, g)) % 180.0
         tick += 1
@@ -1981,7 +1987,7 @@ def main():
                 if sys.platform.startswith("linux"):
                     cam, name, why = find_camera()
                     print(f"Camera {cam} ({name or 'unnamed'}): {why}. Override with --camera N")
-            V = Vision(HERE, cam, log)
+            V = Vision(HERE, cam, log); V.can_pick = can_pick
         except Exception as e:
             print("Vision disabled:", e)
     S.tool = tool_from_tgt()

@@ -121,6 +121,7 @@
     ['z_grasp_offset', 'Grasp z = table z + this', 'mm'], ['z_floor', 'Lowest allowed tip z', 'mm'],
     ['pick_pitch', 'Pick tool pitch', 'at the grasp; blank = as near ' + MINUS + '90 (straight down) as reaches'], ['grip_open', 'Gripper open value', ''], ['grip_close', 'Gripper close value', ''],
     ['pick_settle', 'Wait at the bottom', 's before the jaws close'], ['pick_retries', 'Tries again after a miss', 'times; 0 = never'],
+    ['detect_conf', 'Detection confidence', 'least a pick needs, 0' + MINUS + '1'],
     ['handover_x', 'Hand-over X', 'mm, + toward you'], ['handover_y', 'Hand-over Y', 'mm, + your right'], ['handover_z', 'Hand-over Z', 'mm'],
     ['handover_pitch', 'Hand-over tool pitch', MINUS + '90 = straight down']];
   var FOL = [['follow_hover', 'Hover height above table', 'mm, 20-400 (the arm may reach less)'], ['follow_finger_z', 'Finger height above table', 'mm, corrects the aim'],
@@ -492,10 +493,14 @@
     if (c) { txt($('tx'), f1(c.x)); txt($('ty'), f1(c.y)); txt($('tz'), f1(c.z)); }
     renderHold();
     tog($('cdet'), 'on', V.detect);
-    tog(cam.querySelector('[data-a=pickd]'), 'dis', !(V.detect && V.dets.length) || held());
+    // the first detection that can be picked: the others are out of reach, or the arm itself
+    var d = null, nd = 0;
+    each(V.dets, function (e) { if (e.why == null) { nd++; if (!d) d = e; } });
+    tog(cam.querySelector('[data-a=pickd]'), 'dis', !(V.detect && d) || held());
     var p = promptText(); txt($('cprompt'), p || 'tap to type objects…'); tog($('cprompt'), 'f', !p);
-    var d = V.dets[0];
-    txt($('cdets'), d ? d.name + ' ' + d.conf.toFixed(2) + ' · X ' + f0(d.x) + ' Y ' + f0(d.y) + (d.closing != null ? ' · jaws ' + f0(d.closing) + '°' : '') + (V.dets.length > 1 ? '   (+' + (V.dets.length - 1) + ' more)' : '')
+    var o = V.dets[0];
+    txt($('cdets'), d ? d.name + ' ' + d.conf.toFixed(2) + ' · X ' + f0(d.x) + ' Y ' + f0(d.y) + (d.closing != null ? ' · jaws ' + f0(d.closing) + '°' : '') + (nd > 1 ? '   (+' + (nd - 1) + ' more)' : '')
+      : o ? o.name + ' ' + o.conf.toFixed(2) + (o.why == 'arm' ? ' · on the arm? move the arm away' : ' · out of reach')
       : (V.detect ? 'no detections' : 'detect is off'));
   }
   function renderHold() {

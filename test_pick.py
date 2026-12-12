@@ -67,6 +67,14 @@ def test_the_grasp_is_as_steep_as_reaches():
         assert abs(g - steeper[3]) < 1e-6, (x, y, g, steeper)
 
 
+def test_can_pick_says_whether_a_pick_could_go_straight_down():
+    saved = sv.V; sv.V = FakeVision()
+    try:
+        assert sv.can_pick(200.0, 0.0) and sv.can_pick(150.0, -150.0)
+        assert not sv.can_pick(430.0, 0.0) and not sv.can_pick(-40.0, 0.0)
+    finally: sv.V = saved
+
+
 def test_a_pick_pitch_is_used_at_the_grasp():
     lo, hi = heights()
     path = sv.vertical_path(200, 0, lo, hi, -85.0, 90.0)
