@@ -372,7 +372,7 @@ def test_manual_control_hushes_life_for_30s():
 def test_dozing_settles_to_rest_engaged_and_awake_rises_from_it():
     async def go():
         clk = _Clock(); _alive(clk); S.speed = 180.0
-        sv.REST_DESCENT_DPS = 40.0                               # (only to keep the test short)
+        sv.REST_DESCENT_DPS = 60.0                               # (only to keep the test short)
         rest = _rest()
         await _pass(clk, 125.0)                                   # perched, nobody around for 2 min
         assert await _wait(lambda: _idle() and sv.life_pose() == "rest", 18), (S.tgt, S.life_why)
@@ -640,6 +640,73 @@ def test_losing_the_link_mid_life_move_leaves_nothing_queued():
         held = list(S.cur); await asyncio.sleep(0.6)
         assert S.cur[:5] == held[:5], (held, S.cur)
     _run(go, life_mode="awake", idle_every=30.0)
+
+
+
+# --------------------------------------------------------------------------- Task 5, fix round 2
+
+def test_a_spoken_open_mid_rise_leaves_the_arm_where_it_was():
+    async def go():
+        rest = _rest(); S.cur, S.tgt = list(rest), list(rest); S.speed = 180.0
+        clk = _Clock(); _alive(clk)
+        assert await _wait(lambda: sv.life_owns() and S.tgt[:4] != rest[:4], 2), S.life_why
+        mine = S.voice_task
+        await asyncio.sleep(0.15)
+        r, ok = await sv.voice_act("open", "open", None, {})
+        assert ok, r
+        held = list(S.cur)
+        assert max(abs(S.tgt[i] - held[i]) for i in range(5)) < 0.01, (S.tgt, held)   # nothing of the rise left
+        await asyncio.sleep(0.6)
+        assert mine.done() and S.cur[:5] == held[:5], (held, S.cur)
+    _run(go, life_mode="awake", idle_every=600.0)
+
+
+def test_his_settle_parks_slowly_whatever_the_slider_says():
+    async def go():
+        clk = _Clock(); _alive(clk); S.speed = 120.0
+        await _pass(clk, 125.0)
+        assert await _wait(lambda: sv.life_owns() and S.gesture is None and S.tgt[:4] != START[:4], 10), S.life_why
+        fastest, prev = 0.0, (time.time(), list(S.cur))
+        while sv.life_owns():
+            await asyncio.sleep(0.1)
+            now = (time.time(), list(S.cur))
+            fastest = max(fastest, max(abs(a - b) for a, b in zip(now[1][:5], prev[1][:5])) / (now[0] - prev[0]))
+            prev = now
+        assert sv.life_pose() == "rest", S.tgt
+        assert fastest <= sv.REST_DESCENT_DPS * 1.15, fastest
+    _run(go, life_mode="dozing", idle_every=600.0)
+
+
+def test_a_spoken_stop_after_a_hand_stop_means_be_still():
+    async def go():
+        clk = _Clock(); ht = _alive(clk)
+        await _until_life_moves(clk)
+        assert await _wait(lambda: _off(START[:5]) > 2.0, 5), S.cur
+        ht.hand = True
+        assert await _wait(lambda: S.life_resume and _idle(), 2)
+        r, ok = await sv.voice_act("stop", "stop", None, {})
+        assert ok and not S.life_resume and abs(S.manual_at - time.time()) < 1.0, (r, S.manual_at)
+        there = list(S.tgt)
+        ht.hand = False; S.hand_at = time.time() - sv.HAND_CLEAR_S - 0.1
+        await asyncio.sleep(0.6)
+        assert S.life_why == "you touched the controls" and _idle() and S.tgt == there, (S.life_why, S.tgt)
+    _run(go, life_mode="awake", idle_every=30.0)
+
+
+def test_a_spoken_reaction_as_his_settle_comes_down_onto_rest_gets_up_first():
+    async def go():
+        clk = _Clock(); _alive(clk); sv.REST_DESCENT_DPS = 60.0     # (only to keep the test short)
+        await _pass(clk, 125.0)
+        assert await _wait(lambda: sv.life_owns() and S.gesture is None and sv.life_pose() == "rest", 12), S.tgt
+        mine = S.voice_task
+        r, ok = await sv.voice_act("praise", "good boy", None, {})
+        assert ok and r.startswith("getting up"), r
+        await asyncio.sleep(0.05)
+        assert mine.done() and not sv.life_owns(), mine
+        assert await _wait(lambda: S.gesture is not None, 12), (S.tgt, S.life_why)
+        assert S.gesture_home[:5] == START[:5], S.gesture_home                     # the reaction ran from the perch
+        assert await _wait(_idle, 10)
+    _run(go, life_mode="dozing", idle_every=600.0)
 
 
 def main():

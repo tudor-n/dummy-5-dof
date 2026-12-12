@@ -430,7 +430,8 @@ def world_to_servo_roll(closing_deg, az_deg):
 
 def do_stop():
     if S.pick_task and not S.pick_task.done(): S.pick_task.cancel()
-    voice_cancel()
+    life_freeze(); voice_cancel()
+    life_hush()         # STOP means be still: no moves of his own for a while, and no easing back
     if HEAR is not None: HEAR.cancel_pending()    # a command still being transcribed must not act after STOP
     S.creep = None; S.tgt = list(S.cur); S.tgt[5] = 90.0; S.cur[5] = 90.0
     log("STOP: holding position, gripper braked", "warn")
@@ -619,15 +620,17 @@ async def settle(timeout=15.0):
     log(f"arm did not settle within {timeout:.0f}s", "warn")
     return False
 
-async def park():
+async def park(slow_all=False):
     """Fold to the rest pose: straight up first if the tool is lower than the spot above the rest pose,
-    over to that spot, then straight down onto the desk at REST_DESCENT_DPS. True once it is there."""
+    over to that spot, then straight down onto the desk at REST_DESCENT_DPS. True once it is there.
+    slow_all (life's own settle): every leg at REST_DESCENT_DPS, not just the descent."""
     rest, clipped = rest_servos()
     await broadcast({"type": "restinfo", "servo": rest + [90.0, S.tgt[5]], "clipped": clipped})
     if clipped: log("Rest pose: a joint limit clips it, so it is not quite the pose that was set", "warn")
     path = rest_approach(rest)
     if not path: log("Rest pose: nothing above it is reachable, so it goes there directly (slowly)", "warn")
     try:
+        if slow_all: S.slow = REST_DESCENT_DPS
         if path:
             top = fk(path[0] + [90.0, 90.0], S.cfg)[0][-1][2]
             x, y, z = fk(S.tgt, S.cfg)[0][-1]
@@ -780,7 +783,7 @@ def follow_on():
     """Switch follow on. Returns why it refused, or None."""
     global FC, HT
     if S.follow: return
-    voice_cancel()      # a spoken relax folding the arm must not go limp under a follow
+    life_freeze(); voice_cancel()      # a spoken relax folding the arm must not go limp under a follow
     def no(why): log(f"Follow refused: {why}", "err"); return why
     if V is None: return no("vision is not running (camera files missing, --no-camera, or OpenCV not installed)")
     ok, why = V.pose_health()
@@ -1100,7 +1103,7 @@ async def handle(ws, m):
     elif t == "rest":
         # a sequence now, not a target: it parks on the desk (park()), which takes a moving arm
         if not S.live: log("Rest pose needs Live on: it comes down onto the desk slowly, so the arm has to be moving.", "warn")
-        else: voice_cancel(); S.voice_task = asyncio.create_task(rest_seq())
+        else: life_freeze(); voice_cancel(); S.voice_task = asyncio.create_task(rest_seq())
     elif t == "relax":
         S.limp = int(m["mask"]) & 63
         if S.limp & 0x20: S.held = None    # a limp gripper may let go
@@ -1312,7 +1315,7 @@ async def voice_msg(t, m):
     if HEAR is None: log("Voice is not available: hearing.py did not load (see the server console).", "err"); return
     if t == "voice_set":
         if (m.get("key") == "mode" and m.get("value") == "off") or (m.get("key") == "dry_run" and m.get("value")):
-            voice_cancel()      # "never act" includes a relax that is still folding
+            life_freeze(); voice_cancel()      # "never act" includes a relax that is still folding
         err = HEAR.set(m.get("key"), m.get("value"))
         if err: log(f"Voice: {err}", "err")
         elif m.get("key") == "mode": log(f"Voice: {voice_mode_text()}", "ok" if HEAR.s["mode"] != "off" else "info")
@@ -1582,7 +1585,7 @@ async def voice_act(cmd, say, arg=None, ev=None):
     """Do a spoken command. Returns (what happened, ok). ev, when given, is the Heard entry a command
     that finishes later updates."""
     if cmd == "stop":       # stop never moves anything: it works in dry run and with no page open too
-        voice_cancel(); await handle(VOICE, {"type": "stop"}); return "stopped", True
+        life_freeze(); voice_cancel(); await handle(VOICE, {"type": "stop"}); return "stopped", True
     if cmd in ("confirm", "cancel"): return voice_answer(cmd == "confirm")
     if S.voice_ask: voice_answer(False)          # anything else said while a pick waits for yes is a no
     fn, flags = VOICE_DO.get(cmd, (None, ""))
@@ -1600,6 +1603,7 @@ async def voice_act(cmd, say, arg=None, ev=None):
     if "L" in flags and not S.live: return "refused: Live is off", False
     if "c" in flags:
         home = list(S.gesture_home) if S.gesture and S.gesture_home else None
+        life_freeze()                            # his own rise or settle: nothing of it left to drive to
         voice_cancel()
         if home: S.tgt[:5] = home[:5]            # a gesture cut short: what comes next starts where it began
     if "p" in flags and S.pick_task and not S.pick_task.done():
@@ -1778,7 +1782,7 @@ async def life_run(b):
                 await g                                     # cancelled (a hand, STOP, ...): so is this, no park
                 if S.voice_task is not g: return            # something else started meanwhile
                 S.voice_task = S.life_task = me; S.life_move = True
-            ok, what = await park(), "settled down to rest"
+            ok, what = await park(slow_all=True), "settled down to rest"
             if not ok: hold_here()
         elif b.kind == "rise": ok, what = await rise(), "got up"
         elif b.kind == "back": ok, what = await ease_back(), "went back to the perch"
