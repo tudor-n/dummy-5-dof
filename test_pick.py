@@ -180,6 +180,19 @@ def test_the_jaws_close_only_after_the_arm_has_stopped_for_pick_settle():
     _run(go, pick_settle=1.0)
 
 
+def test_the_gripper_opens_for_grip_open_s_and_no_longer():
+    async def go(samples):
+        assert sv.start_pick(210.0, 20.0, None); await _finish()
+        runs, n = [], 0
+        for _, g in samples:
+            if g == sv.V.s["grip_open"]: n += 1
+            elif n: runs.append(n); n = 0
+        assert len(runs) == 1, runs
+        secs = runs[0] * 0.02
+        assert 1.0 <= secs <= 1.35, secs          # grip_open_s 1.2, sampled every 20 ms
+    _run(go, grip_open_s=1.2)
+
+
 def test_pick_refuses_without_moving_where_it_cannot_go_straight_down():
     async def go(samples):
         start = list(S.cur)
