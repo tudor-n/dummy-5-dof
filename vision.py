@@ -141,6 +141,29 @@ def camera_centre(rvec, tvec):
     return (-R.T @ np.asarray(tvec, float).reshape(3, 1)).ravel()
 
 
+def merge_parts(boxes, inside=0.8, least=0.2):
+    """One box per object. YOLO-World boxes parts of an object as well as the whole: on the bench, a
+    pair of pliers came back as the whole, the jaws and the handles, three pickable targets with
+    different centres. NMS doesn't merge them, because a part overlaps the whole by less than its
+    IoU limit. A box that lies at least `inside` within a bigger one, and is at least `least` of its
+    area (smaller is more likely a separate object lying inside a loose box), is folded into it: the
+    bigger box stays, with the best confidence and name of the two. boxes: dicts with "box" (x1, y1,
+    x2, y2), "conf" and "name". Returns them most confident first."""
+    def area(b): return max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+    kept = []
+    for d in sorted(boxes, key=lambda d: -area(d["box"])):
+        a = area(d["box"])
+        for k in kept:
+            K = k["box"]; b = d["box"]
+            ix = max(0.0, min(K[2], b[2]) - max(K[0], b[0])) * max(0.0, min(K[3], b[3]) - max(K[1], b[1]))
+            if a > 0 and ix / a >= inside and a >= least * area(K):
+                if d["conf"] > k["conf"]: k["conf"], k["name"] = d["conf"], d["name"]
+                break
+        else:
+            kept.append(dict(d))
+    return sorted(kept, key=lambda d: -d["conf"])
+
+
 def find_camera(sysfs="/sys/class/video4linux"):
     """Pick the arm's camera on Linux: the first one plugged into a removable USB port.
 
@@ -836,17 +859,19 @@ class Vision:
                 if applied != self.prompts:
                     model.set_classes(self.prompts); applied = list(self.prompts)
                 frame, frame_t = self.frame, self.frame_t
-                dets = []
-                for r in model.predict(frame, conf=0.18, verbose=False):
+                boxes = []
+                # agnostic: one object found as both "pen" and "pencil" is one box, not two
+                for r in model.predict(frame, conf=0.18, verbose=False, agnostic_nms=True):
                     for b in r.boxes:
-                        x1, y1, x2, y2 = [float(v) for v in b.xyxy[0].cpu().numpy()]
-                        xy = self.pixel_to_table((x1 + x2) / 2, (y1 + y2) / 2)
-                        if not xy: continue
-                        ax = self._axis(frame, (x1, y1, x2, y2))
-                        dets.append({"box": (x1, y1, x2, y2), "conf": float(b.conf[0]), "x": xy[0], "y": xy[1],
-                                     "closing": ax[0] if ax else None, "line": ax[1] if ax else None,
-                                     "name": str(r.names.get(int(b.cls[0]), "?"))})
-                dets.sort(key=lambda d: -d["conf"])
+                        boxes.append({"box": tuple(float(v) for v in b.xyxy[0].cpu().numpy()), "conf": float(b.conf[0]),
+                                      "name": str(r.names.get(int(b.cls[0]), "?"))})
+                dets = []
+                for d in merge_parts(boxes):
+                    x1, y1, x2, y2 = d["box"]
+                    xy = self.pixel_to_table((x1 + x2) / 2, (y1 + y2) / 2)
+                    if not xy: continue
+                    ax = self._axis(frame, d["box"])
+                    dets.append({**d, "x": xy[0], "y": xy[1], "closing": ax[0] if ax else None, "line": ax[1] if ax else None})
                 if not self.detect_on: continue   # switched off during inference: drop the result
                 if dets:
                     best = dets[0]

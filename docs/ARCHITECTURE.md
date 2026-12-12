@@ -174,7 +174,10 @@ all. Replacing PnP with a homography would have silently absorbed a 95 mm shape 
 homography also has no camera position to cast a ray from, so it cannot handle a point above
 the table.
 
-**Detection thread.** Lazily loads YOLO-World with editable text prompts. `_axis()` finds
+**Detection thread.** Lazily loads YOLO-World with editable text prompts. NMS runs across classes
+(one object is one box, not a "pen" and a "pencil"), and `merge_parts()` folds a box lying mostly
+inside a bigger one into it: YOLO-World boxes the jaws, the handles and the whole of one pair of
+pliers separately, and each used to be a pickable target with its own centre. `_axis()` finds
 each object's long axis with Otsu plus `fitLine`, then converts it to a jaw-closing angle
 in table coordinates, because a gripper has to close *across* a pen, not along it.
 
