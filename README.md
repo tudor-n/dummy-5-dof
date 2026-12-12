@@ -31,6 +31,11 @@ from a web page: from the laptop, or from an old Galaxy Tab propped up next to i
   his head, *"Dummy, good boy"* and he dances, *"hello"* and he waves, *"thank you"* and he bows,
   *"bad boy"* and he droops. Say something he doesn't get and he tilts his head. Gestures are small,
   checked against the joint limits and the table first, and always end where they started.
+- **He has a life:** he moves on his own now and then (a slow breath, a glance, a yawn), and he has a
+  mood that lasts: praise him and he's livelier for hours, scold him and he's smaller and slower.
+  Three modes on the Personality page: Off, Dozing (the default: he sleeps at the rest pose and gets up
+  when you talk to him) and Awake. He never moves with a hand near him, while you're at the controls,
+  or at night.
 - **Calibrate it properly:** a guided wizard takes each joint in turn (about ten minutes), so the
   maths matches the real servos to within millimetres.
 
@@ -130,6 +135,7 @@ gripper.
 | `hearing.py` | Voice: mic, speech detection, Whisper, and turning what was said into a command. Knows nothing about the arm |
 | `voice_panel.js` | Voice tab, injected like the Camera tab |
 | `voice.json` | Voice settings and what calibration learned about your voice |
+| `life.py` | His mood and his own moves: pure, no arm, no clock of its own |
 | `gestures.py` | Personality: the nod, shake and dance choreography and its planner. Knows nothing about the arm |
 | `index.html` | Move and Calibrate tabs; the canvas arm views and the calibration wizard |
 | `src/main.c` | ESP32 firmware. A deliberately dumb executor - see HARDWARE.md |
