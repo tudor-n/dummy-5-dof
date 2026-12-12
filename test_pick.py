@@ -301,6 +301,21 @@ def test_it_gives_up_after_pick_retries_and_holds_nothing():
     assert any("PICK gave up" in m for _, m in logs) and not any("PICK finished" in m for _, m in logs), logs
 
 
+def test_a_miss_is_seen_whatever_name_the_detector_gives_it_now():
+    table = _Table(200.0, 30.0, slips=99)
+    real = table.run
+    async def renamed():                                   # after the first close it is a "pencil"
+        t = asyncio.create_task(real())
+        try:
+            while True:
+                if table.closes and sv.V.dets: sv.V.dets = [dict(d, name="pencil") for d in sv.V.dets]
+                await asyncio.sleep(0.01)
+        finally: t.cancel()
+    table.run = renamed
+    logs = _pick_on(table, pick_retries=0)
+    assert any("PICK MISSED" in m for _, m in logs) and not any("PICK check" in m for _, m in logs), logs
+
+
 def test_no_retries_means_one_try():
     table = _Table(200.0, 30.0, slips=99)
     logs = _pick_on(table, pick_retries=0)

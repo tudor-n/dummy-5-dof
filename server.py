@@ -617,7 +617,8 @@ async def verify_grasp(x, y, name, since):
     while n < VERIFY_ROUNDS and time.time() - t0 < VERIFY_S:
         if V.dets_t > last and V.detect_on:
             last = V.dets_t; n += 1
-            if V.near(x, y, VERIFY_MM, name) is not None: seen += 1
+            # by place, not name: one object can come back as "pen" one round and "pencil" the next
+            if V.near(x, y, VERIFY_MM) is not None: seen += 1
         await asyncio.sleep(0.03)
     if not n: return None
     return "missed" if seen * 2 > n else "held"
@@ -667,7 +668,7 @@ async def pick_seq(x, y, closing, name="", bring=False):
                 if verdict == "held": log(f"PICK check: the {name} is no longer on the table", "ok")
                 break
             S.held = None
-            d = V.near(x, y, VERIFY_MM, name)
+            d = V.near(x, y, VERIFY_MM)
             log(f"PICK MISSED: the {name} is still on the table" + (f", at ({d['x']:.1f}, {d['y']:.1f})" if d else ""), "err")
             if attempt == tries or d is None:
                 log("PICK gave up: nothing is held. Check the jaw angle and the grasp height (Camera > Setup).", "err")
