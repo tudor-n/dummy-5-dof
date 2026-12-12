@@ -428,6 +428,7 @@ def do_stop():
     voice_cancel()
     if HEAR is not None: HEAR.cancel_pending()    # a command still being transcribed must not act after STOP
     S.creep = None; S.tgt = list(S.cur); S.tgt[5] = 90.0; S.cur[5] = 90.0
+    APPY.interrupted("stopped before it finished")       # Appy's running jobs didn't finish
     log("STOP: holding position, gripper braked", "warn")
 
 HANDOVER = (310.0, 30.0, 240.0, -15.0)   # handover_x/y/z/pitch when there is no camera (vision.json has them)
@@ -1543,6 +1544,10 @@ async def voice_relax(appy=False):
         log("Voice: relax cancelled while folding - the arm stays engaged", "warn"); raise
 
 async def voice_event(ev):
+    if ev.get("cmd") != "stop" and ev.get("source") != "ptt" and APPY.alive() and APPY.echo():
+        # Appy is talking ("Dummy, put it down" in his reply): his voice, not an order. A stop still acts.
+        ev["result"], ev["ok"] = "dropped: Appy was talking (his voice, not Tudor's)", False
+        VOICEQ.append(ev); await broadcast({"type": "voice_heard", "ev": ev}); return
     if appy_link.ear_decision(ev, APPY.mode, APPY.routing()) == "forward":
         # Appy routes what is said in the lab (banter), or it wasn't for DUMMY (focus): Appy decides
         APPY.push("heard", text=ev.get("text", ""), heard_id=ev.get("id"), source=ev.get("source", "vad"))
@@ -1855,7 +1860,9 @@ def appy_bg(coro):
 
 def appy_live_tick():
     """Live switching (by hand, by Appy's wake, or a lost link) is news for Appy: it may drive only while on."""
-    if APPY.live_was is not None and S.live != APPY.live_was: APPY.push("live", on=S.live)
+    if APPY.live_was is not None and S.live != APPY.live_was:
+        if not S.live: APPY.interrupted("Live went off before it finished")
+        APPY.push("live", on=S.live)
     APPY.live_was = S.live
 
 def appy_state():
@@ -1923,6 +1930,8 @@ async def appy_say(req):
           "gen": HEAR.gen, **m, "say": said(m)}
     before_pick, before_voice = S.pick_task, S.voice_task
     result, ok = await voice_act(cmd, ev["say"], arg, ev)
+    if ok and HEAR.s["dry_run"] and str(result).startswith("dry run"):
+        result, ok = "not done: DUMMY's voice is in dry run (his voice settings)", False
     ev["result"], ev["ok"] = result, ok
     snd = REACTION_SOUND.get(cmd) if HEAR.s["personality"] else None
     HEAR.sound(snd or ("ok" if ok else "no"))      # DUMMY beeps: he heard Appy
@@ -1991,6 +2000,13 @@ async def appy_stop(req):
     APPY.push("stopped", by="appy")
     return _appy_json({"ok": True, "result": "stopped"})
 
+async def appy_talking(req):
+    """POST {on}: Appy started or stopped talking. Meanwhile (and ECHO_S after) DUMMY's ear ignores
+    what it hears, a stop apart: it's Appy's voice."""
+    if not _appy_local(req): return _appy_json({"ok": False, "result": "Appy only, from this computer"}, 403)
+    APPY.talking(bool((await _appy_body(req)).get("on")))
+    return _appy_json({"ok": True})
+
 async def appy_state_handler(req):
     if not _appy_local(req): return _appy_json({"ok": False, "result": "Appy only, from this computer"}, 403)
     return _appy_json(appy_state())
@@ -2016,6 +2032,7 @@ def add_appy_routes(app):
     app.router.add_post("/appy/wake", appy_wake)
     app.router.add_post("/appy/sleep", appy_sleep)
     app.router.add_post("/appy/stop", appy_stop)
+    app.router.add_post("/appy/talking", appy_talking)
 
 
 def main():

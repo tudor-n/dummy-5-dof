@@ -88,6 +88,41 @@ def test_job_outcome_last_log_line():
     assert ev["result"] == "refused: Live is off" and not ev["ok"]
 
 
+def test_a_stop_or_live_off_fails_the_running_jobs():
+    L = A.Link(Clock())
+    j, k = L.new_job("up"), L.new_job("wave")
+    L.interrupted("stopped before it finished")
+    later = L.new_job("down")                                          # after the stop: a new job
+    ev = L.finish(j, True, "moved up 20 mm")                           # a stopped step still "settles"
+    assert not ev["ok"] and ev["result"] == "stopped before it finished", ev
+    assert not L.finish(k, True)["ok"]
+    assert L.finish(later, True, "moved down")["ok"]
+    s = L.new_job("stop"); L.interrupted("stopped before it finished")
+    assert L.finish(s, True, "stopped")["ok"]                          # the stop itself did what it said
+
+
+def test_only_job_lines_reach_a_job():
+    L = A.Link(Clock())
+    j = L.new_job("relax")
+    L.job_log("ok", "Voice: relaxed in the rest pose")
+    L.job_log("err", "Voice: could not save voice.json: disk full")   # not about the job
+    L.job_log("warn", 'Voice: "Dummy, up" -> up: refused')             # the ear's own command
+    assert L.outcome(j) == ("Voice: relaxed in the rest pose", "ok")
+
+
+def test_echo_window():
+    c = Clock(); L = A.Link(c)
+    assert not L.echo()
+    L.talking(True); c.t += 10
+    assert L.echo()
+    L.talking(False); c.t += 2
+    assert L.echo()                                                    # the tail still being transcribed
+    c.t += 2
+    assert not L.echo()
+    L.talking(True); c.t += A.TALK_MAX_S + 1
+    assert not L.echo()                                                # Appy never said he stopped
+
+
 # --------------------------------------------------------------------------- the server's /appy endpoints
 
 import server as sv
@@ -348,6 +383,38 @@ def test_the_intent_reaches_voice_act():
         try: await _post(c, "/appy/say", {"text": "up", "intent": "appy_own"})
         finally: sv.voice_act = real
         assert seen == ["appy_own"]
+    _run(go, live=True, limp=0)
+
+
+def test_a_stopped_step_is_reported_stopped_not_done():
+    async def go(c):
+        r = await _post(c, "/appy/say", {"text": "right 5 cm"})
+        assert r["ok"] and r["pending"], r
+        await asyncio.sleep(0.05)
+        await _post(c, "/appy/stop")
+        e = await _done_event(c, r["id"])
+        assert not e["ok"] and "stopped" in e["result"], e
+    _run(go, live=True, limp=0)
+
+
+def test_dry_run_is_not_done():
+    async def go(c):
+        r = await _post(c, "/appy/say", {"text": "up 2 cm"})
+        assert not r["ok"] and "dry run" in r["result"], r
+    _run(go, live=True, limp=0, dry_run=True)
+
+
+def test_the_ear_ignores_appys_voice_but_not_a_stop():
+    async def go(c):
+        sv.APPY.seen("focus")
+        assert (await _post(c, "/appy/talking", {"on": True}))["ok"]
+        await sv.voice_event({"kind": "command", "cmd": "up", "say": "up", "text": "Dummy, up.", "wake": True, "gen": 0, "source": "vad"})
+        await asyncio.sleep(0.05)
+        assert S.tgt == START                                         # Appy said it: not an order
+        S.tgt[0] += 10
+        await sv.voice_event({"kind": "command", "cmd": "stop", "say": "stop", "text": "Dummy stop", "wake": True, "gen": 0, "source": "vad"})
+        assert S.tgt[:5] == S.cur[:5]                                 # a stop still acts
+        await _post(c, "/appy/talking", {"on": False})
     _run(go, live=True, limp=0)
 
 

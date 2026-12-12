@@ -22,12 +22,15 @@ import time
 
 APPY_ALIVE_S = 8.0      # Appy counts as there this long after its last poll (it polls every <= 5 s)
 DEDUPE_S = 3.0          # the same command from the other ear within this long is the same thing said
+ECHO_S = 3.0            # after Appy stops talking, DUMMY's ear may still be transcribing his voice
+TALK_MAX_S = 60.0       # a "talking" Appy never ended (it crashed mid-sentence) stops counting after this
 MODES = ("banter", "focus")
 
 # The log lines that tell how a job went. Anything else (the camera pose health, follow, serial noise)
 # may be logged while a pick runs and says nothing about it.
 JOB_LINE = re.compile(r"^(PICK|Pick|pick |Hand-over|hand-over|Here you go|Put |Put down|Put back|put down|put back"
-                      r"|Carry|carry|Voice: )")
+                      r"|Carry|carry|Voice: (?:not relaxing|relaxed|relax cancelled))")  # not every "Voice:" line
+                                                                                     # (a save error, the ear's own commands)
 OUTCOME_LEVELS = ("ok", "warn", "err")
 
 
@@ -57,6 +60,10 @@ class Link:
         self.recent = {}                    # (cmd, arg) -> (source, t): the last time each command was said
         self.lock = threading.Lock()        # log() is called from the camera and hearing threads too
         self.live_was = False               # Live as last seen by the control loop (server.appy_live_tick); boots off
+        self.talk_from = None               # Appy started talking (POST /appy/talking), or None
+        self.talk_end = float("-inf")       # ... and when he stopped
+        self.stops = 0                      # STOPs and Live-offs so far: a job that saw one didn't finish
+        self.stop_why = ""
 
     # ---------- is Appy there ----------
     def seen(self, mode, now=None):
@@ -68,6 +75,18 @@ class Link:
         return self.last_seen is not None and now - self.last_seen <= APPY_ALIVE_S
 
     routing = alive          # Appy routes the ear exactly while it is there
+
+    # ---------- Appy's own voice ----------
+    def talking(self, on, now=None):
+        now = self.clock() if now is None else now
+        if on: self.talk_from = now
+        elif self.talk_from is not None: self.talk_from, self.talk_end = None, now
+
+    def echo(self, now=None):
+        """DUMMY's ear is hearing Appy talk (or the tail of it): not Tudor, so not an order."""
+        now = self.clock() if now is None else now
+        if self.talk_from is not None and now - self.talk_from <= TALK_MAX_S: return True
+        return now - self.talk_end <= ECHO_S
 
     # ---------- the event feed ----------
     def push(self, kind, **data):
@@ -93,7 +112,7 @@ class Link:
     def new_job(self, cmd):
         with self.lock:
             self.next_job += 1
-            self.jobs[self.next_job] = {"cmd": cmd, "line": "", "lvl": ""}
+            self.jobs[self.next_job] = {"cmd": cmd, "line": "", "lvl": "", "stops": self.stops}
             return self.next_job
 
     def job_log(self, lvl, msg):
@@ -102,6 +121,11 @@ class Link:
         with self.lock:
             for j in self.jobs.values(): j["line"], j["lvl"] = msg, lvl
 
+    def interrupted(self, why):
+        """STOP, or Live off: every job running now is cut short, whatever its own ending looks like
+        (a stopped step "settles" where it stands; a gesture cut by Live off just ends)."""
+        with self.lock: self.stops += 1; self.stop_why = why
+
     def outcome(self, job_id):
         with self.lock:
             j = self.jobs.get(job_id)
@@ -109,8 +133,12 @@ class Link:
 
     def finish(self, job_id, ok, result=None, **extra):
         """The job is over: a "done" event with how it went (result, else the last log line about it)."""
-        with self.lock: j = self.jobs.pop(job_id, None)
+        with self.lock:
+            j = self.jobs.pop(job_id, None)
+            cut = j is not None and j["cmd"] != "stop" and j["stops"] != self.stops
+            why = self.stop_why
         if j is None: return None
+        if cut and ok: ok, result = False, why
         text = result or j["line"] or ("done" if ok else "it didn't work")
         return self.push("done", id=job_id, cmd=j["cmd"], ok=bool(ok), result=text, **extra)
 

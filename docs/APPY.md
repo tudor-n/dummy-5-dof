@@ -28,7 +28,12 @@ are in Appy's `docs/superpowers/specs/2026-12-12-robots-design.md`.
 | `POST /appy/wake` | Live on (or Wake all if it already was), the start pose, then the wake-up stretch. Refused if no page is open. |
 | `POST /appy/sleep` | Park on the desk, then go limp (the spoken relax). The `done` event is ok only if DUMMY ended limp. |
 | `POST /appy/stop` | STOP. |
+| `POST /appy/talking {on}` | Appy started (or stopped) talking. Until 3 s after it stops, DUMMY's own ear ignores what it hears (it's Appy's voice, "Dummy, put it down" in a reply), apart from a stop. A "talking" never ended stops counting after 60 s. |
 | `GET /appy/events?since=N&mode=banter\|focus&wait=S` | A long poll (at most 5 s): `{seq, events}`. Each poll also tells DUMMY that Appy is there, and which mode it is in. |
+
+A job that a STOP or Live going off cut short is reported `ok: false` ("stopped before it finished",
+"Live went off before it finished"), even a step that "settled" where it stood. In dry run (voice
+settings) `/appy/say` answers `ok: false`: nothing was done.
 
 Events: `done {id, cmd, ok, result, held}`, `live {on}`, `heard {text, heard_id, source}`, `stopped {by}`,
 and `report` (DUMMY's personality, coming in `life.py`).
