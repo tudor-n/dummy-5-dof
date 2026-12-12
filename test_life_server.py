@@ -82,6 +82,49 @@ def test_life_settings_validate():
     h.set("quiet_from", 30); assert h.s["quiet_from"] == 23
 
 
+def _spied(go, **hear):
+    """Run go() with plan() and LIFE.react() spied on; returns (plan calls, behaviours, speeds)."""
+    plans, behaviours, real = [], [], sv.gestures.plan
+    def spy(name, *a, **k): plans.append((name, k.get("frames"), k.get("size"))); return real(name, *a, **k)
+    sv.gestures.plan = spy
+    with tempfile.TemporaryDirectory() as d:
+        saved = sv.LIFE_PATH; sv.LIFE_PATH = pathlib.Path(d) / "life_state.json"
+        try: _run(go, **hear)
+        finally: sv.gestures.plan = real; sv.LIFE_PATH = saved
+    return plans
+
+
+def test_with_life_on_the_mood_shapes_the_planned_motion():
+    got = {}
+    async def go():
+        sv.LIFE = _life()
+        for _ in range(4): sv.LIFE.mood.feed("praise")
+        real = sv.LIFE.react
+        def rec(*a, **k): got["b"] = real(*a, **k); return got["b"]
+        sv.LIFE.react = rec
+        r, ok = await sv.voice_act("praise", "good boy", None, {})
+        got["speed"] = S.gesture_speed
+        await _done()
+    plans = _spied(go, life_mode="dozing", gesture_speed=100.0)
+    b = got["b"]
+    assert plans and plans[0][1] is not None, plans
+    assert abs(plans[0][2] - 1.0 * b.size) < 1e-6, (plans[0], b.size)
+    assert abs(got["speed"] - 100.0 * sv.gestures.TEMPO.get(plans[0][0], 1.0) * b.tempo) < 1e-6, (got["speed"], b.tempo)
+
+
+def test_the_mood_never_pushes_the_gesture_speed_past_the_slider_ceiling():
+    got = {}
+    async def go():
+        sv.LIFE = _life()
+        for _ in range(8): sv.LIFE.mood.feed("praise")
+        await sv.voice_act("praise", "good boy", None, {})
+        got["speed"] = S.gesture_speed
+        await _done()
+    _spied(go, life_mode="dozing", gesture_speed=180.0)
+    assert 0 < got["speed"] <= 180.0, got
+    assert got["speed"] == 180.0, got      # the mood wanted more: the cap held it
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     fails = []

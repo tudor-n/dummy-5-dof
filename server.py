@@ -1607,6 +1607,8 @@ async def life_react(reaction):
     b = LIFE.react(reaction, life_ctx()); life_save()
     return await voice_gesture(b.names[0], spoken=True, size=b.size, tempo=b.tempo, frames=b.frames)
 
+GESTURE_SPEED_MAX = 180.0               # the top of Hearing.set's gesture_speed range: his mood never pushes past it
+
 def gesture_check():
     """Why no gesture can move the arm now, or ''."""
     if HEAR is not None and not HEAR.s["personality"]: return "personality is off"
@@ -1641,7 +1643,7 @@ async def voice_gesture(name, spoken=False, size=1.0, tempo=1.0, frames=None, by
     (steps, scale, why), size = plan_gesture(name, home, size, frames)
     if steps is None: return no(f"no room to {verb} here ({why})")
     voice_cancel()
-    S.gesture_speed = (HEAR.s["gesture_speed"] if HEAR is not None else 120.0) * gestures.TEMPO.get(name, 1.0) * tempo
+    S.gesture_speed = min(GESTURE_SPEED_MAX, (HEAR.s["gesture_speed"] if HEAR is not None else 120.0) * gestures.TEMPO.get(name, 1.0) * tempo)
     # Wake what this gesture moves of roll and gripper (they hold nothing up, and a start pose after a
     # relax never moves them), nothing else; the 360 gripper braked first, so it can't wake up driving.
     used = {i for _, t in steps for i in (4,) if abs(t[i] - home[i]) > 1e-6} | ({5} if steps[0][1][5] is not None else set())
