@@ -497,6 +497,7 @@
     // may not have been seen for long enough yet; the others are out of reach, or the arm itself
     var g = V.target, d = null, nd = 0;
     each(V.dets, function (e) { if (e.why == null) { nd++; if (!d) d = e; } });
+    if (g === undefined) g = d;    // an older server sends no target: its first pickable detection was it
     tog(cam.querySelector('[data-a=pickd]'), 'dis', !(V.detect && g) || held());
     var p = promptText(); txt($('cprompt'), p || 'tap to type objects…'); tog($('cprompt'), 'f', !p);
     var o = V.dets[0];

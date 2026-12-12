@@ -170,6 +170,35 @@ def test_position_is_the_median_and_jaws_the_axis_mean():
     assert min(abs(g["closing"] - 0), abs(g["closing"] - 180)) < 1.0, g
 
 
+def test_rounds_it_cant_be_picked_in_dont_count_and_dont_stick():
+    # the arm over it for three rounds (its box and outline full of arm), then clear: not steady yet,
+    # and when it is, nothing seen under the arm is in its position or jaw angle
+    tr = V.Tracks()
+    rounds(tr, *[[obj(x, 0, why="arm", closing=10)] for x in (230, 228, 232)])
+    rounds(tr, [obj(220, 0, closing=80)])
+    assert tr.target() is None
+    rounds(tr, [obj(221, 0, closing=80)], [obj(219, 0, closing=80)])
+    t = tr.target()
+    assert t and abs(t["x"] - 220) < 1e-6 and abs(t["closing"] - 80) < 1e-6, t
+
+
+def test_the_target_can_be_read_while_the_tracks_change():
+    tr = V.Tracks(); stop = [False]; errs = []
+    def writer():
+        k = 0
+        while not stop[0]:
+            k += 1; tr.update([obj(200 + k % 5, 0, closing=k % 180, name="pen" if k % 2 else "pencil")])
+    th = threading.Thread(target=writer); th.start()
+    try:
+        t0 = time.time()
+        while time.time() - t0 < 1.0:
+            try: tr.target()
+            except Exception as e: errs.append(e)
+    finally:
+        stop[0] = True; th.join()
+    assert not errs, errs[:3]
+
+
 def test_mean_axis():
     assert abs(V.mean_axis([10, 20]) - 15) < 1e-6
     assert min(V.mean_axis([179, 1]), 180 - V.mean_axis([179, 1])) < 1e-6

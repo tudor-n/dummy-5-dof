@@ -203,10 +203,10 @@ class Tracks:
 
     def __init__(self, gate=30.0, keep=5, window=7, steady=3):
         self.gate, self.keep, self.window, self.steady = gate, keep, window, steady
-        self.tracks = []; self.lock = None; self._next = 1
+        self.tracks = []; self.lock = None; self._next = 1; self._target = None
 
     def clear(self):
-        self.tracks = []; self.lock = None
+        self.tracks = []; self.lock = None; self._target = None
 
     def update(self, dets):
         """Fold one round of detections (dicts with x, y, conf, name, closing, why) in. Each det gets the
@@ -221,15 +221,21 @@ class Tracks:
                 self._next += 1; self.tracks.append(t)
             else:
                 free.remove(t)
+            # a round it can't be picked in (the arm over it, say) doesn't count toward steady, and what
+            # was seen then - the arm inside its box and outline - is no part of its position or jaw angle
+            why = d.get("why")
+            if why is not None or t.get("dirty"): t["pos"].clear(); t["cl"].clear()
+            t["dirty"] = why is not None
             t["pos"].append((d["x"], d["y"])); t["cl"].append(d.get("closing"))
             t["names"][d["name"]] = t["names"].get(d["name"], 0) + 1
             t["x"] = float(np.median([p[0] for p in t["pos"]])); t["y"] = float(np.median([p[1] for p in t["pos"]]))
-            t["conf"], t["why"], t["run"], t["miss"] = d["conf"], d.get("why"), t["run"] + 1, 0
+            t["conf"], t["why"], t["run"], t["miss"] = d["conf"], why, 0 if why is not None else t["run"] + 1, 0
             d["track"] = t["id"]; seen.add(t["id"])
         for t in self.tracks:
             if t["id"] not in seen: t["miss"] += 1; t["run"] = 0
         self.tracks = [t for t in self.tracks if t["miss"] <= self.keep]
         self._relock()
+        self._target = self._make_target()       # published whole: read from other threads, never built there
 
     def _relock(self):
         live = {t["id"]: t for t in self.tracks}
@@ -241,7 +247,13 @@ class Tracks:
         self.lock = max(ok, key=lambda t: t["conf"])["id"] if ok else None
 
     def target(self):
-        """The locked track as a pick target, or None: x, y, closing, name, conf, id, run."""
+        """The locked track as a pick target, or None: x, y, closing, name, conf, id, run. Safe from any
+        thread: the server's control loop reads it (status) while the detection thread updates the tracks,
+        and building it there iterated deques the other thread was appending to."""
+        t = self._target
+        return None if t is None else dict(t)
+
+    def _make_target(self):
         t = next((t for t in self.tracks if t["id"] == self.lock), None)
         if t is None or t["why"] is not None or t["miss"] > 1: return None   # one missed round is a flicker
         return {"x": t["x"], "y": t["y"], "closing": mean_axis([c for c in t["cl"] if c is not None]),
