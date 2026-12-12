@@ -88,6 +88,13 @@ def test_the_mood_is_saved_after_a_change_and_loaded_at_boot():
         finally: sv.LIFE_PATH = saved
 
 
+def test_the_chatty_switch_is_saved_and_reaches_the_page():
+    h = hearing.Hearing({}, print, lambda e: None, lambda s: None)
+    assert h.s["chatty"] is False and h.status()["settings"]["chatty"] is False      # off by default
+    h.set("chatty", 1); assert h.s["chatty"] is True and h.status()["settings"]["chatty"] is True
+    h.set("chatty", 0); assert h.s["chatty"] is False
+
+
 def test_life_settings_validate():
     h = hearing.Hearing({}, print, lambda e: None, lambda s: None)
     assert h.s["life_mode"] == "dozing"
