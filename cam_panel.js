@@ -120,7 +120,7 @@
   var SET = [['x_trim', 'X trim', 'mm'], ['y_trim', 'Y trim', 'mm'], ['object_z', 'Aim height above table', 'mm'], ['hover', 'Hover height', 'mm'],
     ['z_grasp_offset', 'Grasp z = table z + this', 'mm'], ['z_floor', 'Lowest allowed tip z', 'mm'],
     ['pick_pitch', 'Pick tool pitch', 'at the grasp; blank = as near ' + MINUS + '90 (straight down) as reaches'], ['grip_open', 'Gripper open value', ''], ['grip_close', 'Gripper close value', ''],
-    ['pick_settle', 'Wait at the bottom', 's before the jaws close'],
+    ['pick_settle', 'Wait at the bottom', 's before the jaws close'], ['pick_retries', 'Tries again after a miss', 'times; 0 = never'],
     ['handover_x', 'Hand-over X', 'mm, + toward you'], ['handover_y', 'Hand-over Y', 'mm, + your right'], ['handover_z', 'Hand-over Z', 'mm'],
     ['handover_pitch', 'Hand-over tool pitch', MINUS + '90 = straight down']];
   var FOL = [['follow_hover', 'Hover height above table', 'mm, 20-400 (the arm may reach less)'], ['follow_finger_z', 'Finger height above table', 'mm, corrects the aim'],
@@ -153,16 +153,16 @@
     '<div class="x lb" style="left:28px;top:256px">Jaws to table angle · °</div>' + A.fieldHTML('cja', 28, 274, 140) + B('', 'crj', 176, 274, 170, 'Rotate jaws') +
     '<div id="crinfo" class="x m d" style="left:28px;top:342px;width:708px;font-size:12px;line-height:18px"></div></div>';
   // pick settings, follow settings: two columns of label + vision.json field
-  function setGrid(list) {
+  function setGrid(list, pitch) {
     var h = '';
     each(list, function (a, i) {
-      var l = 28 + (i % 2) * 360, t = 20 + Math.floor(i / 2) * 60;
+      var l = 28 + (i % 2) * 360, t = 20 + Math.floor(i / 2) * (pitch || 60);
       h += '<div class="x sl2" style="left:' + l + 'px;top:' + (t + 8) + 'px;width:220px">' + esc(a[1]) + (a[2] ? '<br><span class="f">' + esc(a[2]) + '</span>' : '') + '</div>' + A.fieldHTML('set_' + a[0], l + 228, t + 2, 118);
     });
     return h;
   }
   var SAVED = '<div class="x f" style="left:28px;top:446px;font-size:13px;line-height:16px">Values are saved to vision.json as soon as you press SET.</div>';
-  sh += '<div id="sxset" class="x" style="left:260px;top:0;width:764px;height:472px;display:none">' + setGrid(SET) + SAVED + '</div>';
+  sh += '<div id="sxset" class="x" style="left:260px;top:0;width:764px;height:472px;display:none">' + setGrid(SET, 52) + SAVED + '</div>';
   sh += '<div id="sxfol" class="x" style="left:260px;top:0;width:764px;height:472px;display:none">' + setGrid(FOL) +
     '<div class="x sl2" style="left:28px;top:212px;width:708px">With <b>Follow finger</b> on, point with your index finger (other fingers curled) and the tool hovers at the hover height over the spot just ahead of your fingertip. Curl the finger or pull the hand away and it holds. ' +
     'The camera cannot see how high your finger is, so it assumes the finger height above: if the aim is always off away from or toward the camera, change it. On a keyboard, F toggles follow.</div>' + SAVED + '</div>';

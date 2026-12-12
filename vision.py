@@ -20,6 +20,9 @@ DEFAULT_SETTINGS = {
     "grip_open": 130.0, "grip_close": 50.0,
     # seconds the pick waits at the bottom before closing: the servos lag the command, more so loaded
     "pick_settle": 0.5,
+    # after the lift the camera looks for the object where it was: still there is a miss, and the pick
+    # tries again from where it sees it now, this many times
+    "pick_retries": 1,
     # where "bring it to me" holds what was picked: toward the operator, up, a little to their right
     "handover_x": 310.0, "handover_y": 30.0, "handover_z": 240.0, "handover_pitch": -15.0,
     "show_grid": True, "show_tip": True, "show_markers": True,
@@ -221,6 +224,7 @@ class Vision:
         self.click = None          # (x, y, u, v) in full-res pixels
         self.detect_on = False; self.prompts = ["screwdriver", "tool handle", "metal tool", "pen", "pencil"]
         self.dets = []; self.track = deque(maxlen=5)
+        self.frame_t = 0.0; self.dets_t = 0.0   # when the frame was taken, and the frame self.dets came from
         # camera controls and light (camctl.py)
         self.ctl = None; self.cam_ranges = {}; self.cam_notes = []
         self.light = None; self.light_n = 0; self.glare_markers = []
@@ -266,6 +270,7 @@ class Vision:
         d = DEFAULT_SETTINGS[key]
         if isinstance(d, bool): val = bool(val)
         elif key in ("pick_pitch", "follow_pitch"): val = None if val in (None, "") else float(val)
+        elif key == "pick_retries": val = max(0, int(round(float(val))))
         elif key.startswith("cam_"): val = None if val in (None, "") and key in CAM_BLANK else int(round(float(val)))
         else: val = float(val)
         self.s[key] = val; self.save()
@@ -717,7 +722,7 @@ class Vision:
                 self.apply_camera()       # after the format is set and streaming: some cameras reset controls on it
                 for m in self.warn: self.log(m, "warn")
             frame = cv2.remap(raw, self.m1, self.m2, cv2.INTER_LINEAR)
-            self.frame = frame
+            self.frame_t = time.time(); self.frame = frame
             try:
                 corners, ids = self._update_pose(frame)
                 self._publish(frame, corners, ids)
@@ -830,7 +835,7 @@ class Vision:
                     model = YOLOWorld("yolov8s-world.pt"); self.log("YOLO-World ready.")
                 if applied != self.prompts:
                     model.set_classes(self.prompts); applied = list(self.prompts)
-                frame = self.frame
+                frame, frame_t = self.frame, self.frame_t
                 dets = []
                 for r in model.predict(frame, conf=0.18, verbose=False):
                     for b in r.boxes:
@@ -849,7 +854,7 @@ class Vision:
                     self.track.append((best["x"], best["y"]))
                 else:
                     self.track.clear()
-                self.dets = dets
+                self.dets = dets; self.dets_t = frame_t
             except Exception as e:
                 self.log(f"detection error: {e}", "err"); self.detect_on = False
             time.sleep(0.03)
@@ -860,6 +865,11 @@ class Vision:
         d = self.dets[0]
         return {"x": float(np.median([p[0] for p in self.track])), "y": float(np.median([p[1] for p in self.track])),
                 "closing": d["closing"], "name": d["name"], "conf": d["conf"]}
+
+    def near(self, x, y, r, name=None):
+        """The detection nearest (x, y), within r mm and named `name` if given, or None."""
+        ds = [d for d in self.dets if (name is None or d["name"] == name) and math.hypot(d["x"] - x, d["y"] - y) <= r]
+        return min(ds, key=lambda d: math.hypot(d["x"] - x, d["y"] - y), default=None)
 
     def click_at(self, nu, nv):
         W, H = self.res
