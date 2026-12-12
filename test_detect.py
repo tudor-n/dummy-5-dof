@@ -366,6 +366,47 @@ def test_the_detection_thread_uses_the_outline():
     assert vis.status()["dets"][0]["width"]
 
 
+# --------------------------------------------------------------------------- which model
+
+def test_model_path_prefers_the_repo_root_then_weights():
+    import tempfile
+    from pathlib import Path
+    with tempfile.TemporaryDirectory() as d:
+        vis = V.Vision(d, 0, lambda *a, **k: None)
+        assert vis._model_path("a.pt") == str(Path(d) / "weights" / "a.pt")     # missing: downloads there
+        (Path(d) / "weights" / "a.pt").write_bytes(b"x")
+        assert vis._model_path("a.pt") == str(Path(d) / "weights" / "a.pt")
+        (Path(d) / "a.pt").write_bytes(b"x")
+        assert vis._model_path("a.pt") == str(Path(d) / "a.pt")
+
+
+def test_an_unavailable_model_falls_back_to_the_old_one_and_a_new_setting_reloads():
+    loaded = []
+    class Model(_Model):
+        def __init__(self, path, *a, **k):
+            name = path.split("/")[-1]; loaded.append(name)
+            if name == "broken.pt": raise RuntimeError("no network")
+            super().__init__()
+    vis = scene(); logs = []
+    vis.log = lambda m, l="info": logs.append((l, m))
+    vis.s["detect_model"] = "broken.pt"; vis.s["detect_segment"] = False
+    saved = sys.modules.get("ultralytics")
+    sys.modules["ultralytics"] = types.SimpleNamespace(YOLOWorld=Model)
+    _Model.BOXES = [(box_at(vis, 200, 0), 0.6, 0)]
+    vis.prompts = ["pen"]; vis.detect_on = True; vis.running = True
+    t = threading.Thread(target=vis._detect_loop, daemon=True); t.start()
+    try:
+        time.sleep(0.4)
+        assert loaded == ["broken.pt", V.Vision.FALLBACK_MODEL] and vis.dets, (loaded, vis.dets)
+        assert any(l == "warn" and "unavailable" in m for l, m in logs), logs
+        vis.s["detect_model"] = "other.pt"; time.sleep(0.4)
+        assert loaded[-1] == "other.pt" and vis.dets, loaded
+    finally:
+        vis.running = False; t.join(2)
+        if saved is None: sys.modules.pop("ultralytics", None)
+        else: sys.modules["ultralytics"] = saved
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     fails = []
