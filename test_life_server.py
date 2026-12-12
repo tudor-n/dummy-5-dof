@@ -15,7 +15,8 @@ _NOON = lambda: datetime(2026, 1, 1, 11, 0)          # R5: energy and pitch must
 def _life(): return life.Life(wall=_NOON, rng=random.Random(0))
 
 
-_KEEP = ("life_move", "manual_at", "life_why", "hand_at", "life_task", "life_resume", "held", "voice_ask", "slow", "speed")
+_KEEP = ("life_move", "manual_at", "life_why", "hand_at", "life_task", "life_resume", "held", "voice_ask", "slow", "speed",
+         "rise_task", "life_placed", "voice_undo")
 
 
 def _run(scenario, **hear):
@@ -27,6 +28,7 @@ def _run(scenario, **hear):
         if sv.LIFE_PATH.parent == sv.HERE: sv.LIFE_PATH = pathlib.Path(d) / "life_state.json"   # unless the test chose one
         sv.CFG_PATH = pathlib.Path(d) / "config.json"
         S.manual_at, S.hand_at, S.held, S.voice_ask, S.life_task, S.life_resume = 0.0, 0.0, None, None, None, False
+        S.rise_task, S.life_placed = None, False
         try: return TG._run(scenario, **hear)
         finally:
             for k, v in saved.items(): setattr(S, k, v)
@@ -726,6 +728,69 @@ def test_a_spoken_reaction_as_his_settle_comes_down_onto_rest_gets_up_first():
         assert S.gesture_home[:5] == START[:5], S.gesture_home                     # the reaction ran from the perch
         assert await _wait(_idle, 10)
     _run(go, life_mode="dozing", idle_every=600.0)
+
+
+# --------------------------------------------------------------------------- final review fixes
+
+async def _mid_spoken_rise():
+    """From rest, "good boy": wait until his spoken rise is crossing over to the perch. Returns its task."""
+    sv.LIFE = _life(); S.speed = 120.0
+    rest = _rest(); S.cur, S.tgt = list(rest), list(rest)
+    r, ok = await sv.voice_act("praise", "good boy", None, {})
+    assert ok and r.startswith("getting up"), r
+    task = S.voice_task
+    assert await _wait(lambda: S.tgt[:5] == sv.perch_servos(), 20), S.tgt
+    await asyncio.sleep(0.3)
+    assert not task.done() and _off(sv.perch_servos()) > 5.0, S.cur          # well short of the perch
+    return task
+
+
+async def _held_still(task):
+    """The arm's target is where it is (set at the caller, before anything else ran), and it stays there."""
+    assert max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) < 0.01, (S.tgt, S.cur)
+    held = list(S.cur)
+    await asyncio.sleep(0.6)
+    assert task.done() and S.cur[:5] == held[:5], (held, S.cur)
+
+
+def test_closing_the_last_page_mid_spoken_rise_holds_the_arm():
+    async def go():
+        task = await _mid_spoken_rise()
+        sv.client_gone(next(iter(S.clients)))
+        await _held_still(task)
+    _run(go, life_mode="dozing")
+
+
+def test_voice_off_or_dry_run_mid_spoken_rise_holds_the_arm():
+    for key, value in (("mode", "off"), ("dry_run", True)):
+        async def go(key=key, value=value):
+            sv.HEAR.set = lambda k, v: sv.HEAR.s.__setitem__(k, v)
+            task = await _mid_spoken_rise()
+            await sv.voice_msg("voice_set", {"key": key, "value": value})
+            await _held_still(task)
+        _run(go, life_mode="dozing")
+
+
+def test_a_spoken_open_mid_spoken_rise_holds_the_arm():
+    async def go():
+        task = await _mid_spoken_rise()
+        r, ok = await sv.voice_act("open", "open", None, {})
+        assert ok, r
+        await _held_still(task)
+    _run(go, life_mode="dozing")
+
+
+def test_a_spoken_up_mid_spoken_rise_moves_from_where_the_arm_is():
+    async def go():
+        task = await _mid_spoken_rise()
+        x, y, z = sv.fk(S.cur, S.cfg)[0][-1]
+        r, ok = await sv.voice_act("up", "up", None, {})
+        assert ok, r
+        nx, ny, nz = sv.fk(S.tgt, S.cfg)[0][-1]
+        assert math.dist((nx, ny, nz), (x, y, z + 20.0)) < 2.0, ((x, y, z), (nx, ny, nz))
+        await asyncio.sleep(0.1)
+        assert task.done(), task
+    _run(go, life_mode="dozing")
 
 
 def main():
