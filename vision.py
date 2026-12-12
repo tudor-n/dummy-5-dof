@@ -31,6 +31,10 @@ DEFAULT_SETTINGS = {
     # outline each detection with MobileSAM (weights/mobile_sam.pt, ~40 MB, downloaded on first use):
     # the grasp point and jaw angle then come from the object itself, not from its box
     "detect_segment": True,
+    # the YOLO-World weights: a file in the repo root, or in weights/ (where a missing one downloads to).
+    # On the bench frame the medium v2 found both pairs of pliers for "yellow pliers" (0.67, 0.52), where
+    # the small v1 found one, plus three boxes on its parts; 12 ms a frame on the GPU
+    "detect_model": "yolov8m-worldv2.pt",
     # where "bring it to me" holds what was picked: toward the operator, up, a little to their right
     "handover_x": 310.0, "handover_y": 30.0, "handover_z": 240.0, "handover_pitch": -15.0,
     "show_grid": True, "show_tip": True, "show_markers": True,
@@ -399,6 +403,7 @@ class Vision:
         if isinstance(d, bool): val = bool(val)
         elif key in ("pick_pitch", "follow_pitch"): val = None if val in (None, "") else float(val)
         elif key == "pick_retries": val = max(0, int(round(float(val))))
+        elif key == "detect_model": val = str(val).strip() or DEFAULT_SETTINGS["detect_model"]
         elif key.startswith("cam_"): val = None if val in (None, "") and key in CAM_BLANK else int(round(float(val)))
         else: val = float(val)
         self.s[key] = val; self.save()
@@ -1056,18 +1061,40 @@ class Vision:
                      "object on a light table", "warn")
             return False
 
+    FALLBACK_MODEL = "yolov8s-world.pt"
+
+    def _model_path(self, name):
+        """Where the weights `name` are: the repo root (where yolov8s-world.pt has always been), else weights/,
+        which is also where ultralytics downloads a missing one to."""
+        p = Path(name)
+        if p.is_absolute(): return str(p)
+        for d in (self.here, self.here / "weights"):
+            if (d / name).exists(): return str(d / name)
+        (self.here / "weights").mkdir(exist_ok=True)
+        return str(self.here / "weights" / name)
+
+    def _load_model(self, name):
+        """YOLO-World `name`, or the old small model when that can't be had (offline, say). (model, name)."""
+        from ultralytics import YOLOWorld
+        self.log(f"Loading YOLO-World {name} (the first time downloads it)...")
+        try:
+            m = YOLOWorld(self._model_path(name)); self.log("YOLO-World ready."); return m, name
+        except Exception as e:
+            if name == self.FALLBACK_MODEL: raise
+            self.log(f"{name} unavailable ({e}); using {self.FALLBACK_MODEL}", "warn")
+            return YOLOWorld(self._model_path(self.FALLBACK_MODEL)), self.FALLBACK_MODEL
+
     def _detect_loop(self):
-        model, applied, sam = None, None, None
+        model, applied, sam, want = None, None, None, None
         while self.running:
             if not self.detect_on or self.rvec is None or self.frame is None:
                 # stale detections would stay drawn on the stream and stay pickable after Detect is switched off
                 if self.dets or self.tracks.tracks: self.dets = []; self.tracks.clear()
                 time.sleep(0.1); continue
             try:
-                if model is None:
-                    self.log("Loading YOLO-World (first time takes a while)...")
-                    from ultralytics import YOLOWorld
-                    model = YOLOWorld("yolov8s-world.pt"); self.log("YOLO-World ready.")
+                if model is None or want != self.s.get("detect_model"):
+                    want = self.s.get("detect_model") or self.FALLBACK_MODEL
+                    model, _ = self._load_model(want); applied = None
                 if applied != self.prompts:
                     model.set_classes(self.prompts); applied = list(self.prompts); self.tracks.clear()
                 frame, frame_t = self.frame, self.frame_t
