@@ -1424,10 +1424,12 @@ def test_a_pick_ends_holding_it_over_where_it_was():
     assert held == {"x": 200.0, "y": 0.0, "name": "pen"}, held
 
 
-def test_pick_still_squeezes_while_lifting():
+def test_pick_opens_for_grip_open_s_then_brakes_and_squeezes_while_lifting():
     _, seen, _ = run_pick()
     st = stops(seen); k = [e[1] for e in st].index(0.0)
-    assert all(e[2] == 130.0 for e in st[:k + 1]), f"open all the way down: {st[:k + 1]}"
+    first_down = [i for i, e in enumerate(seen) if e[0] == "at"][1]
+    assert ("sleep", None, 130.0) in seen[:first_down], f"opened before going down: {seen[:first_down]}"
+    assert all(e[2] == 90.0 for e in st[1:k + 1]), f"braked open on the way down, not stalled in its stop: {st[:k + 1]}"
     assert all(e[2] == 50.0 for e in st[k + 1:]), f"the object must stay gripped on the way up: {st[k + 1:]}"
 
 

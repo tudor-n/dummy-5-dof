@@ -18,6 +18,9 @@ DEFAULT_SETTINGS = {
     "z_floor": 0.0,                        # the arm will not command a tip lower than this
     "pick_pitch": None,                    # None = keep current tool pitch (as before); -90 = straight down
     "grip_open": 130.0, "grip_close": 50.0,
+    # the 360 gripper has no position, only a speed and a time: open drives grip_open_s (it should take the
+    # jaws from shut to fully open), close squeezes grip_close_s before the lift, then the brake holds
+    "grip_open_s": 1.5, "grip_close_s": 1.5,
     # seconds the pick waits at the bottom before closing: the servos lag the command, more so loaded
     "pick_settle": 0.5,
     # after the lift the camera looks for the object where it was: still there is a miss, and the pick

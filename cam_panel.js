@@ -119,7 +119,8 @@
   // ---------------- Setup sub-page ----------------
   var SET = [['x_trim', 'X trim', 'mm'], ['y_trim', 'Y trim', 'mm'], ['object_z', 'Aim height above table', 'mm'], ['hover', 'Hover height', 'mm'],
     ['z_grasp_offset', 'Grasp z = table z + this', 'mm'], ['z_floor', 'Lowest allowed tip z', 'mm'],
-    ['pick_pitch', 'Pick tool pitch', 'at the grasp; blank = as near ' + MINUS + '90 (straight down) as reaches'], ['grip_open', 'Gripper open value', ''], ['grip_close', 'Gripper close value', ''],
+    ['pick_pitch', 'Pick tool pitch', 'at the grasp; blank = steepest that reaches'], ['grip_open', 'Gripper open', 'value · seconds (shut to fully open)', ['grip_open_s', 'Gripper open time', 's: shut to fully open']],
+    ['grip_close', 'Gripper close', 'value · seconds of squeeze', ['grip_close_s', 'Gripper close time', 's of squeeze before the lift']],
     ['pick_settle', 'Wait at the bottom', 's before the jaws close'], ['pick_retries', 'Tries again after a miss', 'times; 0 = never'],
     ['detect_conf', 'Detection confidence', 'least a pick needs, 0' + MINUS + '1'],
     ['handover_x', 'Hand-over X', 'mm, + toward you'], ['handover_y', 'Hand-over Y', 'mm, + your right'], ['handover_z', 'Hand-over Z', 'mm'],
@@ -153,15 +154,18 @@
     B('h44', 'crz', 28, 188, 170, 'Set zero here') + B('h44', 'crf', 206, 188, 170, 'Flip direction') +
     '<div class="x lb" style="left:28px;top:256px">Jaws to table angle · °</div>' + A.fieldHTML('cja', 28, 274, 140) + B('', 'crj', 176, 274, 170, 'Rotate jaws') +
     '<div id="crinfo" class="x m d" style="left:28px;top:342px;width:708px;font-size:12px;line-height:18px"></div></div>';
-  // pick settings, follow settings: two columns of label + vision.json field
+  // pick settings, follow settings: two columns of label + vision.json field. An entry may carry a second
+  // field as a[3] ([key, label, hint]): the two share the row, half width each (a value and its time)
   function setGrid(list, pitch) {
     var h = '';
     each(list, function (a, i) {
       var l = 28 + (i % 2) * 360, t = 20 + Math.floor(i / 2) * (pitch || 60);
-      h += '<div class="x sl2" style="left:' + l + 'px;top:' + (t + 8) + 'px;width:220px">' + esc(a[1]) + (a[2] ? '<br><span class="f">' + esc(a[2]) + '</span>' : '') + '</div>' + A.fieldHTML('set_' + a[0], l + 228, t + 2, 118);
+      h += '<div class="x sl2" style="left:' + l + 'px;top:' + (t + 8) + 'px;width:220px">' + esc(a[1]) + (a[2] ? '<br><span class="f">' + esc(a[2]) + '</span>' : '') + '</div>' +
+        (a[3] ? A.fieldHTML('set_' + a[0], l + 228, t + 2, 56) + A.fieldHTML('set_' + a[3][0], l + 290, t + 2, 56) : A.fieldHTML('set_' + a[0], l + 228, t + 2, 118));
     });
     return h;
   }
+  function fields(list) { var o = []; each(list, function (a) { o.push(a); if (a[3]) o.push(a[3]); }); return o; }
   var SAVED = '<div class="x f" style="left:28px;top:446px;font-size:13px;line-height:16px">Values are saved to vision.json as soon as you press SET.</div>';
   sh += '<div id="sxset" class="x" style="left:260px;top:0;width:764px;height:472px;display:none">' + setGrid(SET, 52) + SAVED + '</div>';
   sh += '<div id="sxfol" class="x" style="left:260px;top:0;width:764px;height:472px;display:none">' + setGrid(FOL) +
@@ -327,7 +331,7 @@
     onInput: function (v) { txt($('crollv'), f0(v)); A.sendDrag('roll', { type: 'roll', angle: v }); }, onEnd: function () { A.flush(); } });
   act('camauto', { tap: function () { send({ type: 'cam_auto' }); } });
   act('camreset', { tap: function () { send({ type: 'vset', key: 'cam_exposure', value: '' }); send({ type: 'vset', key: 'cam_gain', value: '' }); } });
-  each(SET.concat(FOL, CAMS), function (a) {
+  each(fields(SET).concat(FOL, CAMS), function (a) {
     A.field('set_' + a[0], { label: a[1], hint: a[2], blank: !!BLANK[a[0]],
       get: function () { return V ? V.settings[a[0]] : null; },
       set: function (v) { send({ type: 'vset', key: a[0], value: v }); } });
@@ -530,7 +534,7 @@
     } else if (sub == 'roll') {
       txt($('crinfo'), 'roll zero = servo ' + V.roll.zero + '   servo up turns jaws ' + (V.roll.sign > 0 ? 'CCW' : 'CW') + ' (from above)' + (V.jaw != null ? '   jaws now close along ' + V.jaw.toFixed(0) + '° (table)' : ''));
     } else if (sub == 'set') {
-      each(SET, function (a) { var v = V.settings[a[0]]; A.fieldShow('set_' + a[0], v == null ? 'keep' : String(v)); });
+      each(fields(SET), function (a) { var v = V.settings[a[0]]; A.fieldShow('set_' + a[0], v == null ? (a[0] == 'pick_pitch' ? 'auto' : a[0] in V.settings ? 'keep' : MINUS) : String(v)); });
     } else if (sub == 'fol') {   // an older server has no follow_* keys: a dash, not a value
       each(FOL, function (a) { var v = V.settings[a[0]]; A.fieldShow('set_' + a[0], v != null ? String(v) : BLANK[a[0]] && a[0] in V.settings ? 'keep' : MINUS); });
     } else if (sub == 'img') {   // an older server has no cam_* keys
