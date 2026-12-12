@@ -18,6 +18,8 @@ DEFAULT_SETTINGS = {
     "z_floor": 0.0,                        # the arm will not command a tip lower than this
     "pick_pitch": None,                    # None = keep current tool pitch (as before); -90 = straight down
     "grip_open": 130.0, "grip_close": 50.0,
+    # seconds the pick waits at the bottom before closing: the servos lag the command, more so loaded
+    "pick_settle": 0.5,
     # where "bring it to me" holds what was picked: toward the operator, up, a little to their right
     "handover_x": 310.0, "handover_y": 30.0, "handover_z": 240.0, "handover_pitch": -15.0,
     "show_grid": True, "show_tip": True, "show_markers": True,

@@ -629,6 +629,10 @@ async def pick_seq(x, y, closing, name="", bring=False):
         if not await arrive(): log("PICK stopped before it got over the object", "warn"); return
         log(path_log("descend", path, True))
         if not await run_path(path[::-1], tz): log("PICK stopped on the way down", "warn"); return
+        # arrive() knows where the arm was told to be, not where it is: the servos lag the command,
+        # so give them pick_settle to really get down before the jaws close
+        await asyncio.sleep(max(0.0, float(s.get("pick_settle", 0.5))))
+        if not S.live: log("PICK stopped at the bottom", "warn"); return
         grip_now(s["grip_close"]); log("closing gripper"); await asyncio.sleep(1.5)
         S.held = {"x": x, "y": y, "name": name}
         log(path_log("lift", path, False))
