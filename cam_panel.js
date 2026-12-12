@@ -119,7 +119,7 @@
   // ---------------- Setup sub-page ----------------
   var SET = [['x_trim', 'X trim', 'mm'], ['y_trim', 'Y trim', 'mm'], ['object_z', 'Aim height above table', 'mm'], ['hover', 'Hover height', 'mm'],
     ['z_grasp_offset', 'Grasp z = table z + this', 'mm'], ['z_floor', 'Lowest allowed tip z', 'mm'],
-    ['pick_pitch', 'Pick tool pitch', 'blank = keep current, ' + MINUS + '90 = straight down'], ['grip_open', 'Gripper open value', ''], ['grip_close', 'Gripper close value', ''],
+    ['pick_pitch', 'Pick tool pitch', 'at the grasp; blank = as near ' + MINUS + '90 (straight down) as reaches'], ['grip_open', 'Gripper open value', ''], ['grip_close', 'Gripper close value', ''],
     ['handover_x', 'Hand-over X', 'mm, + toward you'], ['handover_y', 'Hand-over Y', 'mm, + your right'], ['handover_z', 'Hand-over Z', 'mm'],
     ['handover_pitch', 'Hand-over tool pitch', MINUS + '90 = straight down']];
   var FOL = [['follow_hover', 'Hover height above table', 'mm, 20-400 (the arm may reach less)'], ['follow_finger_z', 'Finger height above table', 'mm, corrects the aim'],
