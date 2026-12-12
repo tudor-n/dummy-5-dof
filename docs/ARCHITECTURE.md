@@ -161,7 +161,8 @@ in table coordinates, because a gripper has to close *across* a pen, not along i
 
 **Calibration data** lives in `vision.json`: arm-measured marker positions, the raw
 `touched` recordings (with the wrist pitch and roll each was taken at), pick settings, and
-the wrist-roll zero and sign.
+the wrist-roll zero and sign. Saving rewrites only the sections `Vision` knows; anything else in the file
+(the hand-measured `cartesian` block, a setting from another branch) is written back as it was.
 
 ## Finger follow
 
