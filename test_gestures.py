@@ -93,6 +93,17 @@ def test_dance_without_the_clap_never_touches_the_gripper():
     assert all(s[5] is None for _, s in steps)
 
 
+def test_wake_stretches_looks_around_and_ends_home():
+    steps, scale, why = plan("wake")
+    assert steps and scale == 1.0, why
+    assert steps[-1][1][:5] == START[:5]
+    assert max(tip_z(t) for _, t in steps) > tip_z(START) + 5          # the stretch lifts the head
+    bases = [t[0] for _, t in steps]
+    assert min(bases) < START[0] - 5 and max(bases) > START[0] + 5      # looks both ways
+    assert G.VERB["wake"] == "stretch" and "awake" in G.DONE["wake"]
+    assert G.TEMPO["wake"] < 1.0                                        # sleepy: slower than a nod
+
+
 def test_scales_down_near_a_limit():
     home = list(START); j = J[3]
     lo, hi = sorted((j["min"], j["max"]))

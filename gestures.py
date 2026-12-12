@@ -1,5 +1,5 @@
 """gestures.py - DUMMY's body language: nod (yes), shake (no), the happy dance, a wave, a bow, a
-puzzled head tilt and a sad droop.
+puzzled head tilt, a sad droop and the wake-up stretch.
 
 Choreography and planning only, and pure, so it is tested offline. server.py owns everything that
 knows the arm: it hands plan() the joint calibration, a tip-height function (forward kinematics)
@@ -39,6 +39,10 @@ GESTURES = {
     "huh": [(0.3, {"roll": 22, "down": -4}), (0.8, {"roll": 22, "down": -4}), (0.3, {})],
     # bad boy: sinks slowly, looks away, then comes back
     "sad": [(0.9, {"down": 13}), (0.6, {"down": 13, "base": -6}), (0.9, {"down": 13, "base": -6}), (1.0, {})],
+    # just woke up (Appy's wake-up): a slow stretch up, a sleepy look left and right, a shake-off of the wrist
+    "wake": [(0.8, {"down": -14}), (0.6, {"down": -14}), (0.7, {"down": -8, "base": 12}), (0.8, {"down": -8, "base": -12}),
+             (0.5, {"down": -4}), (0.2, {"roll": 20}), (0.2, {"roll": -20}), (0.2, {"roll": 20}), (0.2, {"roll": -20}),
+             (0.4, {})],
     # idle: a slow few-degree wrist pitch, like a breath (2.5 s in all)
     "breathe": [(1.25, {"down": 4}), (1.25, {})],
     # idle: a look to one side, a moment, and back
@@ -50,15 +54,15 @@ GESTURES = {
     # sleepy: head up slowly, hold, then sag
     "yawn": [(0.8, {"down": -10}), (0.5, {"down": -10}), (0.9, {"down": 12}), (0.7, {})],
 }
-TEMPO = {"bow": 0.5, "sad": 0.35, "breathe": 0.04, "yawn": 0.15}
-# x the joint speed (120 deg/s): the solemn ones move slowly. Keyframe seconds are only minimums, so
+TEMPO = {"bow": 0.5, "sad": 0.35, "wake": 0.6, "breathe": 0.04, "yawn": 0.15}
+# x the joint speed (120 deg/s): the solemn (and sleepy) ones move slowly. Keyframe seconds are only minimums, so
 # breathe and yawn get a very low tempo to make the travel itself take most of each keyframe.
 JOINT = {"base": 0, "down": 3, "roll": 4}
 DONE = {"nod": "nodded", "shake": "shook his head", "dance": "danced", "wave": "waved", "bow": "bowed",
-        "huh": "tilted his head", "sad": "drooped",
+        "huh": "tilted his head", "sad": "drooped", "wake": "stretched and shook himself awake",
         "breathe": "breathed", "glance": "glanced around", "fidget": "fidgeted", "perk": "perked up", "yawn": "yawned"}
 VERB = {"nod": "nod", "shake": "shake his head", "dance": "dance", "wave": "wave", "bow": "bow",
-        "huh": "tilt his head", "sad": "droop",
+        "huh": "tilt his head", "sad": "droop", "wake": "stretch",
         "breathe": "breathe", "glance": "glance around", "fidget": "fidget", "perk": "perk up", "yawn": "yawn"}
 
 

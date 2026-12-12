@@ -84,6 +84,7 @@ precision.
 | [docs/HARDWARE.md](docs/HARDWARE.md) | The physical build: frame, servos, power, wiring, the quirks that matter |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | How the software is put together and why |
 | [docs/CALIBRATION.md](docs/CALIBRATION.md) | **Start here when accuracy is wrong.** Every calibration procedure, in dependency order |
+| [docs/APPY.md](docs/APPY.md) | How Appy (the desk assistant) wakes, drives and puts the arm to bed |
 | [docs/ROADMAP.md](docs/ROADMAP.md) | Where this is going, and the known-unknowns |
 | [TEST_INSTRUCTIONS.md](TEST_INSTRUCTIONS.md) | How to test the current working branch, and what will surprise you |
 
@@ -115,6 +116,7 @@ python test_geometry.py                # offline maths tests, no hardware needed
 python test_finger.py                  # offline finger-follow tests
 python test_voice.py                   # offline voice tests
 python test_gestures.py                # offline personality tests
+python test_appy_link.py               # offline tests for Appy's /appy API
 ```
 
 `ultralytics` (Detect), `mediapipe` (Follow finger) and `faster-whisper` (Voice) are optional:
@@ -136,6 +138,7 @@ gripper.
 | `hearing.py` | Voice: mic, speech detection, Whisper, and turning what was said into a command. Knows nothing about the arm |
 | `voice_panel.js` | Voice tab, injected like the Camera tab |
 | `voice.json` | Voice settings and what calibration learned about your voice |
+| `appy_link.py` | Appy, the desk assistant, driving the arm over `/appy`: the event feed, its jobs, the two-ears dedupe. See [docs/APPY.md](docs/APPY.md) |
 | `life.py` | His mood and his own moves: pure, no arm, no clock of its own |
 | `gestures.py` | Personality: the nod, shake and dance choreography and its planner. Knows nothing about the arm |
 | `index.html` | Move and Calibrate tabs; the canvas arm views and the calibration wizard |
