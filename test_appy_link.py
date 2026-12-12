@@ -495,6 +495,28 @@ def test_only_this_computer():
 
 # ------------------------------------------------------------------------------- runner
 
+def test_a_link_lost_mid_job_is_news_for_appy():
+    """The arm's link dropping (fix/wifi-link-lost's link_lost) turns Live off: Appy gets a live event
+    and the job it was running ends not ok, on the tick the link is found dead."""
+    class Dead:
+        def write(self, b): raise BrokenPipeError(32, "Broken pipe")
+        def close(self): pass
+    async def go(c):
+        seq = (await _get(c, "/appy/state"))["seq"]
+        r = await _post(c, "/appy/say", {"text": "dance"})
+        assert r["ok"] and r["pending"], r
+        await asyncio.sleep(0.3)
+        S.ser = Dead()
+        e = await _done_event(c, r["id"])
+        assert not e["ok"] and e["result"] == "stopped before it finished", e
+        await asyncio.sleep(0.1)                     # (the live event comes on the next control tick)
+        live = [x for x in (await _get(c, f"/appy/events?since={seq}&wait=0"))["events"] if x["kind"] == "live"]
+        assert live and live[-1]["on"] is False, live
+        st = await _get(c, "/appy/state")
+        assert st["live"] is False and not st["busy"], st
+    _run(go, live=True, limp=0)
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     fails = []
