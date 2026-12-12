@@ -1098,7 +1098,9 @@ async def handle(ws, m):
     elif t == "rest":
         # a sequence now, not a target: it parks on the desk (park()), which takes a moving arm
         if not S.live: log("Rest pose needs Live on: it comes down onto the desk slowly, so the arm has to be moving.", "warn")
-        else: voice_cancel(); S.voice_task = asyncio.create_task(rest_seq())
+        else:
+            voice_cancel(); S.voice_task = asyncio.create_task(rest_seq())
+            if LIFE is not None: LIFE.told_to_rest()      # Awake stays down until he is spoken to again
     elif t == "relax":
         S.limp = int(m["mask"]) & 63
         if S.limp & 0x20: S.held = None    # a limp gripper may let go

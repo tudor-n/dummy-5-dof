@@ -216,10 +216,17 @@ class Life:
         self._last = {}                      # reaction -> the names it last played
         self._next_idle = None               # when the next idle move is due (drawn lazily)
         self._quiet_since = clock()          # last touch, reaction or rise (not Life's own idle moves)
+        self._rest_told = False              # told to rest: Awake stays down until touched, spoken to or the mode changes
+        self._mode = None                    # the mode step() last saw
 
     def _bump(self):
         self._quiet_since = self.clock()
         self._next_idle = None
+
+    def told_to_rest(self):
+        """A Rest command (spoken or the page's button): Awake doesn't get up again until the next touch,
+        reaction or mode change. Called after the command's own touch()."""
+        self._rest_told = True
 
     def _shaped(self, kind, names, ctx, why, size=1.0):
         return Behaviour(kind, tuple(names), gestures.vary(names, self.rng),
@@ -242,7 +249,7 @@ class Life:
 
     def react(self, reaction, ctx):
         self.mood.feed(FEEDS.get(reaction, "command"))
-        self._bump()
+        self._bump(); self._rest_told = False
         if ctx.mode == "off":
             if reaction == "trick":
                 name = self.rng.choice(OFF_TRICKS)
@@ -254,7 +261,7 @@ class Life:
 
     def touch(self):
         self.mood.feed("command")
-        self._bump()
+        self._bump(); self._rest_told = False
 
     def _idle_gap(self, ctx):
         return ctx.idle_every * self.rng.uniform(0.5, 1.5)
@@ -268,6 +275,9 @@ class Life:
         return (r.choices(("breathe", "glance", "fidget"), weights=(5, 3, 2))[0],)
 
     def step(self, ctx):
+        if ctx.mode != self._mode:
+            if self._mode is not None: self._rest_told = False
+            self._mode = ctx.mode
         if ctx.mode == "off" or ctx.pose == "limp":
             return None
         now = self.clock()
@@ -276,7 +286,7 @@ class Life:
                 self._next_idle = now + self._idle_gap(ctx)
             return None
         if ctx.pose == "rest":
-            if ctx.mode == "awake":
+            if ctx.mode == "awake" and not self._rest_told:
                 self._bump()
                 return self._shaped("rise", (), ctx, "awake")
             return None                      # dozing at rest: nothing (Part B adds place events)

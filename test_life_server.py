@@ -793,6 +793,23 @@ def test_a_spoken_up_mid_spoken_rise_moves_from_where_the_arm_is():
     _run(go, life_mode="dozing")
 
 
+def test_awake_told_to_rest_stays_down_until_spoken_to():
+    for how in ("voice", "page"):
+        async def go(how=how):
+            clk = _Clock(); _alive(clk); S.speed = 120.0; sv.REST_DESCENT_DPS = 60.0     # (only to keep the test short)
+            await asyncio.sleep(0.3)
+            if how == "voice":
+                r, ok = await sv.voice_act("rest", "rest pose", None, {}); assert ok, r
+            else: await sv.handle(next(iter(S.clients)), {"type": "rest"})
+            assert await _wait(lambda: sv.life_pose() == "rest" and _idle(), 20), (S.tgt, sv.life_pose())
+            S.manual_at = time.time() - sv.LIFE_HUSH_S - 0.1                  # R7: past the hush the page's Rest started
+            await _pass(clk, 600.0)
+            assert sv.life_pose() == "rest" and _idle() and S.life_why == "", (how, sv.life_pose(), S.life_why)
+            r, ok = await sv.voice_act("slower", "slower", None, {}); assert ok, r     # spoken to: he gets up again
+            assert await _wait(lambda: not _idle(), 2), (how, S.life_why)
+        _run(go, life_mode="awake", idle_every=600.0)
+
+
 def main():
     tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     fails = []

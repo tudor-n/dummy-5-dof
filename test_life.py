@@ -163,6 +163,20 @@ def test_snapshot_says_mode_mood_and_when_the_next_idle_is():
     assert s["mode"] == "awake" and s["score"] > 0 and s["events"][0]["what"] == "praise" and "next" in s
 
 
+
+# ------------------------------------------------------------------------------- final review fixes
+
+def test_awake_told_to_rest_stays_down_until_touched_spoken_to_or_the_mode_changes():
+    for wake in ("touch", "react", "mode"):
+        L = life(); t[0] += 10
+        L.told_to_rest()
+        for _ in range(600): t[0] += 1; assert L.step(ctx(pose="rest")) is None, wake
+        if wake == "touch": L.touch()
+        elif wake == "react": L.react("hello", ctx(pose="rest"))
+        else: assert L.step(ctx(mode="dozing", pose="rest")) is None
+        t[0] += 1; b = L.step(ctx(pose="rest"))
+        assert b is not None and b.kind == "rise", wake
+
 # ------------------------------------------------------------------------------- runner
 
 def main():
