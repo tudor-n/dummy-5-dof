@@ -564,6 +564,22 @@ still (`why still: ...`) or when his next move is due.
     crossing over to the perch, close the page (or switch voice off, or say "Dummy, open"). He stops
     where he is and stays there; nothing carries on at slider speed. Say "Dummy, up" mid-rise
     instead: he goes up from where he really is, not from the perch.
+12. **Stopped part way up.** In Dozing at rest, say "Dummy, good boy" and press STOP while he is
+    still coming straight up off the desk. Then say "Dummy, hello": he goes on straight up (slowly)
+    and then waves. Before, he refused with "no room (the table)" and stayed down there.
+13. **Camera turned away.** In Awake, turn the camera away from the arm (to the whiteboard) so no
+    marker is in view. The page says `why still: the camera can't see the markers around him`, and
+    a move of his own under way stops where it is. Turn it back: he carries on (eases back to the
+    perch if he was stopped mid-move). With the camera simply in place, check that this line never
+    shows while he idles, including when he hangs over a marker.
+14. **Page controls during his own move.** While he glances or fidgets, drag the roll slider (or
+    press Open/Close, or a jaws or Try button): his move stops at once, the roll stays where you
+    put it, and he keeps still for 30 s (`you touched the controls`).
+15. **Bedtime at rest.** In Dozing, once he has settled on the desk, have Appy put him to bed (or
+    say "Dummy, relax"): he goes limp where he is, without lifting off the desk first.
+16. **Appy's wake and the perch.** With a perch saved, have Appy wake him from limp at rest: he
+    goes to the perch (not the start pose) and stretches. Watch that move from the desk: it is a
+    joint move at the slider's speed, as to the start pose before.
 
 ---
 

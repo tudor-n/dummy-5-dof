@@ -511,8 +511,14 @@ fails is the reason (`why`) the page shows:
 6. no other voice task is running;
 7. the arm is still: no jog in progress and every joint at its target;
 8. nobody used the controls for 30 s (`LIFE_HUSH_S`). A move from a page, STOP (spoken or on the
-   page) and turning Live on all start this hush;
-9. the hand check can see, and sees no hand (and none for the last 3 s).
+   page) and turning Live on all start this hush. So do the page's roll, gripper, jaws and gesture
+   Try buttons (`LIFE_TOUCH`): follow lets those through, but for life they are a hand on the
+   controls, and they also stop a move of his own first (it sets whole poses, so it would undo them);
+9. the hand check can see, and sees no hand (and none for the last 3 s);
+10. the camera is on the arm: `V.pose_health()` is ok, so it sees the markers around him. Turned
+   away (to Appy's whiteboard, say) it would see no hand near the arm however close one was, so
+   no markers, or an unknown pose, holds him still too ("the camera can't see the markers
+   around him"), and stops a move of his own under way, like a hand does.
 
 His own move runs as `S.voice_task`, so STOP, manual control, another command, follow, voice off,
 a lost link and the last page closing all cancel it, and it freezes where it is rather than

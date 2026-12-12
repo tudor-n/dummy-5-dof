@@ -8,7 +8,7 @@
    python server.py --port COM5 --camera 1 / --no-camera
    Voice tab (hearing.py): pip install faster-whisper nvidia-cublas-cu12
 """
-import argparse, asyncio, collections, copy, json, math, os, random, re, socket, sys, threading, time
+import argparse, asyncio, collections, copy, json, math, os, random, re, socket, sys, threading, time, typing
 from pathlib import Path
 from aiohttp import web, WSMsgType
 import gestures
@@ -640,6 +640,8 @@ async def still(timeout=2.0):
         await asyncio.sleep(0.02)
     return False
 
+AT_REST_DEG = 0.5          # park() from within this of the rest pose (target and arm) is already there
+
 async def park(slow_all=False):
     """Fold to the rest pose: straight up first if the tool is lower than the spot above the rest pose,
     over to that spot, then straight down onto the desk at REST_DESCENT_DPS. True once it is there.
@@ -647,6 +649,13 @@ async def park(slow_all=False):
     rest, clipped = rest_servos()
     await broadcast({"type": "restinfo", "servo": rest + [90.0, S.tgt[5]], "clipped": clipped})
     if clipped: log("Rest pose: a joint limit clips it, so it is not quite the pose that was set", "warn")
+    if max(abs(S.tgt[i] - rest[i]) for i in range(4)) <= AT_REST_DEG and abs(S.tgt[4] - 90.0) <= AT_REST_DEG \
+            and max(abs(S.cur[i] - S.tgt[i]) for i in range(5)) <= AT_REST_DEG:
+        # Already down on it (Dozing settled him there): lifting off the desk only to come back down
+        # is a move for nothing. A sub-degree nudge makes the target exactly the rest pose.
+        S.tgt[:4] = list(rest); S.tgt[4] = 90.0
+        S.tool = tool_from_tgt()
+        return True
     path = rest_approach(rest)
     if not path: log("Rest pose: nothing above it is reachable, so it goes there directly (slowly)", "warn")
     try:
@@ -672,6 +681,17 @@ def perch_servos():
     """The pose life holds and gestures from (5 servo values): config.json "perch" if saved, else the start pose."""
     p = S.cfg.get("perch")
     return [float(v) for v in p] if isinstance(p, list) and len(p) == 5 else list(START_POSE[:5])
+
+LOW_OVER_REST_MM = 15.0    # a tool this close (sideways) above the rest pose is on the way straight up from it
+
+def low_over_rest():
+    """The tool low over the rest pose: below the top of rest_approach()'s line and next to it, where a
+    rise or a settle stopped part way (STOP, a hand) leaves him. rise() gets up from anywhere on that line."""
+    rest, _ = rest_servos(); path = rest_approach(rest)
+    if not path: return False
+    top = fk(path[0] + [90.0, 90.0], S.cfg)[0][-1][2]
+    x, y, z = fk(S.tgt, S.cfg)[0][-1]; rx, ry, _ = fk(list(rest) + [90.0, 90.0], S.cfg)[0][-1]
+    return z < top - 1.0 and math.hypot(x - rx, y - ry) <= LOW_OVER_REST_MM
 
 def hold_here():
     """Make the arm's target where it is now: whatever was left of a move is dropped, never queued."""
@@ -744,6 +764,7 @@ async def rest_seq():
 FOLLOW_SAFE = frozenset(("follow", "follow_z", "speed", "client", "resync", "vset", "cam_auto", "detect", "cam_click",
                          "pose_lock", "grip", "roll", "jaws", "voice_set", "voice_ptt", "voice_train", "voice_mics",
                          "gesture"))
+LIFE_TOUCH = frozenset(("grip", "roll", "jaws", "gesture"))   # in FOLLOW_SAFE, but a hand on the controls for life
 FOLLOW_HOVER = (20.0, 400.0)   # mm above the table; a held Low / High also stops where the arm can't reach
 # The height buttons under Follow finger: a tap loads one of these, holding Low / High moves
 # the height down / up from wherever it is at FOLLOW_NUDGE_MMS, as far as the arm reaches.
@@ -1080,6 +1101,11 @@ async def handle(ws, m):
         voice_cancel()      # a spoken relax is folding the arm: the same messages that end follow take over
     if ws is not VOICE and (follow_breaks(t, m) or t == "live"):
         life_hush()         # someone is at the controls (Live on too): no moves of his own for LIFE_HUSH_S
+    elif ws is not VOICE and t in LIFE_TOUCH:
+        # Safe during follow, but still someone at the controls: his own move stops first (it sets whole
+        # poses, so it would undo a roll set mid-glance), then the hush. A spoken task carries on, as before.
+        if life_owns(): voice_cancel()
+        life_hush()
     if t == "target":
         S.tool = {k: float(m[k]) for k in ("x", "y", "z", "pitch")}
         S.tool["x"] = max(0.0, S.tool["x"])
@@ -1781,7 +1807,8 @@ def life_pose():
 
 def life_sight(now):
     """What the hand check sees now: 'blind' (no camera or tracker, it failed, or its newest look is
-    stale), 'hand' (and S.hand_at is now), or ''."""
+    stale), 'hand' (and S.hand_at is now), 'away' (no hand, but the camera can't see the arm's markers:
+    turned away, say to Appy's whiteboard, so no hand near the arm would be seen), or ''."""
     if V is None or HT is None or getattr(HT, "error", "") or not getattr(HT, "running", False): return "blind"
     try:
         ob = HT.latest
@@ -1789,7 +1816,9 @@ def life_sight(now):
         hand = bool(ob.hand)
     except Exception: return "blind"
     if hand: S.hand_at = now; return "hand"
-    return ""
+    try: on_arm = bool(V.pose_health()[0])
+    except Exception: on_arm = False       # unknown is not safe
+    return "" if on_arm else "away"
 
 def life_gates(now):
     """'' when he may start a move of his own, else the first reason he may not."""
@@ -1804,6 +1833,7 @@ def life_gates(now):
     if now - S.manual_at < LIFE_HUSH_S: return "you touched the controls"
     seen = life_sight(now)
     if seen == "blind": return "can't see hands"
+    if seen == "away": return "the camera can't see the markers around him"
     if seen == "hand" or now - S.hand_at < HAND_CLEAR_S: return "a hand is in view"
     return ""
 
@@ -1885,6 +1915,7 @@ def life_tick(now):
             log(f"Life: stopped ({'life is off' if mode == 'off' else gesture_check()})", "warn")
         elif seen == "hand": life_halt("Life: a hand came close, stopped")
         elif seen == "blind": life_halt("Life: the hand check can't see, stopped")
+        elif seen == "away": life_halt("Life: the camera lost the markers around him, stopped")
     S.life_move = life_owns()
     why = "life is off" if mode == "off" else life_gates(now)
     S.life_why = why
@@ -1913,10 +1944,10 @@ def life_save():
 
 async def life_react(reaction):
     """A spoken reaction through Life: it feeds the mood and picks the variant, size and tempo. Down at
-    the rest pose (life on), he gets up first."""
+    the rest pose, or low over it where a STOP left a rise or settle (life on), he gets up first."""
     b = LIFE.react(reaction, life_ctx()); life_save()
     S.life_placed = False               # spoken to: Dozing may settle again later, wherever he is
-    if life_mode() != "off" and life_pose() == "rest": return life_rise_and(b)
+    if life_mode() != "off" and (life_pose() == "rest" or low_over_rest()): return life_rise_and(b)
     return await voice_gesture(b.names[0], spoken=True, size=b.size, tempo=b.tempo, frames=b.frames)
 
 def life_rise_and(b):
@@ -1937,11 +1968,24 @@ def life_rise_and(b):
     S.gesture_last = f"getting up to {verb}"
     return S.gesture_last, True
 
+class Outcome(typing.NamedTuple):
+    """What a task that Appy may be waiting on reports as its result (appy_watch uses it for "done")."""
+    text: str
+    ok: bool
+
 async def life_rise_then(b):
+    """Get up, then react; ends when the reaction has (not when it starts), with its Outcome."""
     try:
-        if not await rise(): log("Voice: stopped getting up, so no reaction", "warn"); return
+        if not await rise():
+            log("Voice: stopped getting up, so no reaction", "warn"); return Outcome("stopped getting up, so no reaction", False)
         r, ok = await voice_gesture(b.names[0], spoken=True, size=b.size, tempo=b.tempo, frames=b.frames)
         log(f"Voice: got up and {r}" if ok else f"Voice: got up, but {r}", "ok" if ok else "warn")
+        if not ok: return Outcome(f"got up, but {r}", False)
+        g = S.voice_task
+        if g is not None and g is not asyncio.current_task(): await asyncio.wait([g])
+        if g is not None and g.cancelled() or not S.live:
+            return Outcome(f"got up, but was stopped before he could {gestures.VERB[b.names[0]]}", False)
+        return Outcome(f"got up and {r}", True)
     except asyncio.CancelledError:
         log("Voice: cancelled while getting up - the arm holds where it is", "warn"); raise
 
@@ -2233,11 +2277,17 @@ def appy_live_tick():
     APPY.live_was = S.live
 
 def appy_state():
-    busy = bool((S.pick_task and not S.pick_task.done()) or (S.voice_task and not S.voice_task.done()))
+    # His own moves (life) are neither busy nor moving for Appy: anything Appy asks cuts them short at
+    # once, so there is nothing to wait for. own_move says one is running.
+    own = life_owns()
+    busy = bool((S.pick_task and not S.pick_task.done()) or (S.voice_task and not S.voice_task.done() and not own))
+    try: pose = life_pose()
+    except Exception: pose = "unknown"
     return {"live": S.live, "awake": not (S.limp & 0x0F), "limp": (S.limp & 0x0F) == 0x0F,
             "arm": "sim" if S.port is None else "up" if S.ser else "lost",
             "page_open": bool(S.clients), "busy": busy, "follow": S.follow,
-            "moving": max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) > 1.0,
+            "moving": not own and max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) > 1.0,
+            "life_mode": life_mode(), "pose": pose, "own_move": own,
             "held": (S.held["name"] or "something") if S.held else None,
             "voice_mode": HEAR.s["mode"] if HEAR is not None else "unavailable",
             "appy_mode": APPY.mode, "seq": APPY.seq}
@@ -2259,12 +2309,14 @@ async def appy_watch(jid, ev, tasks, before_pick):
     if more: await asyncio.wait(more)
     line, lvl = APPY.outcome(jid)
     cancelled = any(t.cancelled() for t in tasks + more)
-    ok = not cancelled and ev.get("ok", True) and lvl != "err"
+    out = next((t.result() for t in tasks if t.done() and not t.cancelled() and t.exception() is None
+                and isinstance(t.result(), Outcome)), None)      # a rise then a reaction says how it ended
+    ok = not cancelled and ev.get("ok", True) and lvl != "err" and (out is None or out.ok)
     cmd = ev.get("cmd")
     if cmd in ("pick", "bring"): ok = ok and S.held is not None
     if cmd in ("put_down", "put_back"): ok = ok and S.held is None
     if cmd == "relax": ok = ok and (S.limp & 0x0F) == 0x0F
-    text = "stopped before it finished" if cancelled else line or ev.get("result") or S.gesture_last
+    text = "stopped before it finished" if cancelled else out.text if out else line or ev.get("result") or S.gesture_last
     APPY.finish(jid, ok, text, held=(S.held["name"] or "something") if S.held else None)
 
 async def appy_say(req):
@@ -2326,14 +2378,21 @@ async def appy_arrive(jid, result):
     APPY.finish(jid, arrived, result if arrived else f"{result}, but it {'stopped: Live went off' if not S.live else 'did not get there'}")
 
 async def appy_wake_seq(jid):
-    """After Live went on: to the start pose, then the wake-up stretch. STOP or Live off cut it short."""
+    """After Live went on: to the perch (Calibrate > Set perch here; the start pose if none is saved),
+    then the wake-up stretch. STOP or Live off cut it short."""
     try:
-        await handle(VOICE, {"type": "home"})
+        if "perch" in S.cfg:
+            where = "his perch"
+            S.tgt[:5] = perch_servos(); S.tgt[5] = S.cur[5] = 90.0     # the gripper braked, as "home" does
+            S.tool = tool_from_tgt(); await broadcast(S.tool)
+        else:
+            where = "the start pose"
+            await handle(VOICE, {"type": "home"})
         if not await settle(25.0):
-            APPY.finish(jid, False, "Live went off on the way to the start pose" if not S.live else "didn't reach the start pose"); return
+            APPY.finish(jid, False, f"Live went off on the way to {where}" if not S.live else f"didn't reach {where}"); return
         r, ok = await voice_gesture("wake")
         if ok and S.voice_task is not None: await asyncio.wait([S.voice_task])
-        APPY.finish(jid, S.live, "awake, at the start pose" + (f", {S.gesture_last}" if ok else f" ({r})")
+        APPY.finish(jid, S.live, f"awake, at {where}" + (f", {S.gesture_last}" if ok else f" ({r})")
                     if S.live else "Live went off while waking up")
     except asyncio.CancelledError:
         APPY.finish(jid, False, "stopped while waking up"); raise
