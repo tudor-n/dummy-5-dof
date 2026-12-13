@@ -885,6 +885,66 @@ async def ease_back():
     finally:
         S.slow = 0.0
 
+SPOTS = ("desk", "appy", "bench", "door")   # config.json "spots": {name: {"base": joint deg, "pitch": joint deg | None}}
+SPOT_WORDS = {"desk": "the desk", "appy": "Appy", "bench": "the bench", "door": "the door"}
+LOOK_DPS = 60.0            # a look toward a spot moves no faster than this (or the gesture speed, if slower)
+
+def spot_servos(name, away=False):
+    """perch_servos() turned to face saved spot `name`: its base, and its wrist when a pitch was saved. away:
+    the base mirrored about the perch's. None when it isn't saved (or is hand-edited into nonsense) or a
+    servo would be outside its joint min/max."""
+    spots = S.cfg.get("spots"); sp = spots.get(name) if isinstance(spots, dict) else None
+    if not isinstance(sp, dict): return None
+    s, J = perch_servos(), S.cfg["joints"]
+    try:
+        want = {0: float(sp["base"])}
+        if sp.get("pitch") is not None: want[3] = float(sp["pitch"])
+    except (KeyError, TypeError, ValueError): return None
+    if away: want[0] = 2 * joint_angles(s, S.cfg)[0] - want[0]
+    for i, a in want.items(): s[i] = round(J[i]["zero"] + J[i]["sign"] * a / (J[i].get("gain", 1.0) or 1.0), 2)
+    for i in range(5):
+        lo, hi = sorted((float(J[i]["min"]), float(J[i]["max"])))
+        if not lo <= s[i] <= hi: return None      # (NaN fails this too)
+    return s
+
+def away_sign():
+    """+1 / -1: the way turn_back swings from the perch, away from the appy spot (+1 with none saved)."""
+    spots = S.cfg.get("spots")
+    try: d = float(spots["appy"]["base"]) - joint_angles(perch_servos(), S.cfg)[0]
+    except (KeyError, TypeError, ValueError): return 1.0
+    return -1.0 if d > 0 else 1.0
+
+def look_clear(dest):
+    """The tool stays above a gesture's floor (the table + gestures.FLOOR_MM) all along the straight joint
+    move from the target to dest, as plan() keeps every keyframe of a gesture."""
+    a = list(S.tgt)
+    for k in range(41):
+        s = [a[i] + (dest[i] - a[i]) * k / 40 for i in range(5)] + [a[5]]
+        x, y, z = fk(s, S.cfg)[0][-1]
+        if z < (V.table_z(x, y) if V is not None else 5.0) + gestures.FLOOR_MM: return False
+    return True
+
+async def turn_to(dest):
+    """An absolute move to dest (5 servo values) at LOOK_DPS at most (and no faster than a gesture); one that
+    also moves the shoulder or elbow (from a pose off the perch) is a pose change, at REST_DESCENT_DPS. False
+    the moment settle() is, with the arm held where it is: nothing is left queued."""
+    try:
+        look_only = max(abs(dest[i] - S.tgt[i]) for i in (1, 2)) <= 1.0
+        S.slow = min(LOOK_DPS, HEAR.s["gesture_speed"] if HEAR is not None else 120.0) if look_only else REST_DESCENT_DPS
+        S.tgt[:5] = list(dest)
+        if not await settle(): hold_here(); return False
+        S.tool = tool_from_tgt()
+        return True
+    finally:
+        S.slow = 0.0
+
+async def look(name, away=False):
+    """Face saved spot `name` (or away from it), slowly; False without moving when it doesn't resolve or the
+    way there passes near the table."""
+    dest = spot_servos(name, away)
+    if dest is None or not look_clear(dest): return False
+    return await turn_to(dest)
+
 async def rest_seq():
     """The Rest pose button (and "Dummy, rest pose"): park and stay engaged."""
     try:
@@ -1338,7 +1398,11 @@ async def handle(ws, m):
         S.tool = tool_from_tgt(); await broadcast(S.tool)
     elif t == "setperch" and not perch_ok():
         pass                       # perch_ok() said why
-    elif t in ("setzero", "flip", "setlim", "links", "setrest", "setperch"):
+    elif t in ("setspot", "clearspot") and m.get("name") not in SPOTS:
+        log(f"No such spot: {str(m.get('name'))[:40]!r}", "warn")
+    elif t == "setspot" and S.limp & 0x0F:
+        log("Spot not saved: an arm joint is relaxed, so its target is not where it is. Wake it and jog it there first.", "warn")
+    elif t in ("setzero", "flip", "setlim", "links", "setrest", "setperch", "setspot", "clearspot"):
         if t == "setzero":
             i = int(m["joint"]); S.cfg["joints"][i]["zero"] = round(S.tgt[i], 1)
         elif t == "setrest":       # Calibrate > Set rest here: wherever the arm was jogged to park
@@ -1350,6 +1414,13 @@ async def handle(ws, m):
             S.cfg["perch"] = [round(v, 1) for v in S.tgt[:5]]
             x, y, z = fk(S.tgt, S.cfg)[0][-1]
             log(f"Perch set here: tool at ({x:.0f}, {y:.0f}, {z:.0f})", "ok")
+        elif t in ("setspot", "clearspot"):     # Personality > Save desk / Appy / bench / door direction
+            if not isinstance(S.cfg.get("spots"), dict): S.cfg["spots"] = {}
+            if t == "clearspot": S.cfg["spots"].pop(m["name"], None); log(f'Spot "{m["name"]}" cleared', "ok")
+            else:
+                a = joint_angles(S.tgt, S.cfg)
+                S.cfg["spots"][m["name"]] = {"base": round(a[0], 1), "pitch": round(a[3], 1)}
+                log(f'Spot "{m["name"]}" saved here: base {a[0]:.0f}°', "ok")
         elif t == "flip":
             i = int(m["joint"]); S.cfg["joints"][i]["sign"] *= -1
         elif t == "setlim":
@@ -2034,6 +2105,11 @@ async def life_run(b):
             if ok: S.life_task = S.voice_task              # the gesture runs on as his own
             log(f"Life: {r} ({b.why})", "info" if ok else "warn")
             return
+        if b.kind == "seq":
+            out = await life_seq(b)
+            log(f"Life: {out.text} ({b.why})", "info" if out.ok else "warn")
+            if out.ok: await broadcast(S.tool)
+            return out
         if b.kind == "settle":
             r, ok = await voice_gesture("yawn", size=b.size, tempo=b.tempo, frames=b.frames, by_life=True)
             if ok:
@@ -2050,6 +2126,68 @@ async def life_run(b):
         else: log(f"Life: stopped before he {what}", "warn")
     finally:
         if S.voice_task is me: S.life_move = False
+
+async def life_seq(b):
+    """A "seq": up off the desk first if he is down, the look toward b.spot (turn_back: from the perch, aimed
+    away from Appy), then b.names one by one, each jittered on its own; with b.look_last the look comes
+    before the last name. He stays facing the spot. Runs as the voice task; as his own move (S.life_task)
+    each gesture is his own too, so a hand stops it. Outcome(text, ok), not ok when cut short."""
+    me = asyncio.current_task(); mine = S.life_task is me
+    done = []
+    def short(why): return Outcome(why + (f" (after he {' and '.join(done)})" if done else ""), False)
+    def held():                 # between two steps (no move of his own running), what life_tick would stop him for
+        if not mine: return ""
+        now = time.time()
+        if now - S.hand_at < HAND_CLEAR_S: S.life_resume = True; return "a hand came close"
+        return "you touched the controls" if now - S.manual_at < LIFE_HUSH_S else ""
+    why = gesture_check()
+    if why: return Outcome(f"didn't move: {why}", False)
+    if life_pose() == "rest" or low_over_rest():
+        if not await rise(): return short("stopped getting up")
+        done.append("got up")
+    turn = "turn_back" in b.names
+
+    async def face():
+        if turn:                                # turn_back swings from the perch
+            if life_pose() == "perch": return ""
+            dest, what = perch_servos(), ""
+        elif not b.spot: return ""
+        else: dest, what = spot_servos(b.spot, b.away), f"looked {'away from' if b.away else 'toward'} {SPOT_WORDS.get(b.spot, b.spot)}"
+        if dest is None or not look_clear(dest):
+            log(f"Life: skipped {'turning back to the perch' if turn else f'the look toward {b.spot!r}'}"
+                " (not saved, past a joint limit, or too near the table)", "info")
+            return ""
+        why = held()
+        if why: return why
+        if not await (turn_to(dest) if turn else look(b.spot, b.away)): return "stopped while turning"
+        if what: done.append(what)
+        return ""
+
+    rng = LIFE.rng if LIFE is not None else random
+    async def gesture(name):
+        why = held()
+        if why: return why
+        frames = gestures.vary((name,), rng)
+        if name == "turn_back": frames = gestures.facing(frames, away_sign())
+        r, ok = await voice_gesture(name, size=b.size, tempo=b.tempo, frames=frames, by_life=mine)
+        if not ok: return r
+        g = S.voice_task
+        if mine: S.life_task = g                # the gesture runs as his own: a hand stops it
+        await asyncio.wait([g])
+        if g.cancelled() or not S.live or S.gesture_last.startswith("stopped"): return f"stopped while trying to {gestures.VERB[name]}"
+        if S.voice_task is not g: return "something else started"
+        S.voice_task = me
+        if mine: S.life_task = me; S.life_move = True
+        done.append(gestures.DONE[name])
+        return ""
+
+    names = list(b.names); last = names.pop() if b.look_last and names else None
+    for step in ([] if b.look_last else [face]) + [lambda n=n: gesture(n) for n in names] \
+            + ([face] if b.look_last else []) + ([lambda: gesture(last)] if last else []):
+        why = await step()
+        if why: return short(why)
+    if mine: S.life_placed = False              # a pose he got to himself
+    return Outcome(b.report["did"] if b.report and b.report.get("did") else " and ".join(done) or "kept still", True)
 
 def life_tick(now):
     """Every 10th control-loop tick: the hand check, the gates, and Life's next move."""

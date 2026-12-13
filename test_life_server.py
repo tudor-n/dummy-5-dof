@@ -1071,6 +1071,244 @@ def test_appy_wave_at_rest_reports_how_it_ended():
     _with_appy(go, life_mode="dozing")
 
 
+# --------------------------------------------------------------------------- spots, the look, and his composite moves (Part B)
+
+def _spot(name, dbase, pitch=None):
+    """Save spot `name` dbase joint degrees off the perch's base (in S.cfg only: _run puts it back)."""
+    a = sv.joint_angles(sv.perch_servos(), S.cfg)
+    if not isinstance(S.cfg.get("spots"), dict): S.cfg["spots"] = {}
+    S.cfg["spots"][name] = {"base": a[0] + dbase, "pitch": pitch}
+
+
+def _planned(plans):
+    """Spy on gestures.plan for the rest of the scenario: appends (name, home, frames)."""
+    real = sv.gestures.plan
+    def spy(name, home, *a, **k): plans.append((name, list(home), k.get("frames"))); return real(name, home, *a, **k)
+    sv.gestures.plan = spy
+    return lambda: setattr(sv.gestures, "plan", real)
+
+
+async def _seq(b, timeout=40.0):
+    """Start b as a move of his own, as life_tick would, and wait for it; returns its task."""
+    sv.life_start(b); task = S.life_task
+    await asyncio.wait([task], timeout=timeout)
+    assert task.done(), ("seq still running", S.tgt, S.cur)
+    return task
+
+
+def test_setspot_saves_the_direction_and_clearspot_removes_it():
+    async def go():
+        sv.LOGQ.clear()
+        page = next(iter(S.clients))
+        pose = list(START); pose[0] = 120.0; pose[3] = 80.0
+        S.cur, S.tgt = list(pose), list(pose)
+        S.limp = 0x01                                             # a relaxed base: its target isn't where it is
+        await sv.handle(page, {"type": "setspot", "name": "desk"})
+        assert "desk" not in (S.cfg.get("spots") or {}) and not sv.CFG_PATH.exists(), S.cfg.get("spots")
+        assert _logged("Spot not saved")
+        S.limp = 0
+        await sv.handle(page, {"type": "setspot", "name": "kitchen"})     # not one of the spots
+        assert "kitchen" not in (S.cfg.get("spots") or {}), S.cfg.get("spots")
+        await sv.handle(page, {"type": "setspot", "name": "desk"})
+        a = sv.joint_angles(pose, S.cfg)
+        want = {"base": round(a[0], 1), "pitch": round(a[3], 1)}
+        assert S.cfg["spots"]["desk"] == want and json.loads(sv.CFG_PATH.read_text())["spots"]["desk"] == want, S.cfg["spots"]
+        assert _logged(f'Spot "desk" saved here: base {a[0]:.0f}°')
+        p = sv.perch_servos(); s = sv.spot_servos("desk")
+        assert abs(s[0] - 120.0) < 0.2 and abs(s[3] - 80.0) < 0.2 and s[1:3] == p[1:3] and s[4] == p[4], (s, p)
+        aw = sv.spot_servos("desk", away=True)                    # mirrored about the perch's base
+        assert abs(aw[0] - (2 * p[0] - 120.0)) < 0.2 and aw[1:] == s[1:], (aw, s)
+        S.cfg["spots"]["bench"] = {"base": a[0], "pitch": None}   # no pitch saved: the perch's wrist
+        b = sv.spot_servos("bench"); assert abs(b[0] - 120.0) < 0.2 and b[1:] == p[1:], (b, p)
+        assert sv.spot_servos("door") is None                     # never saved
+        await sv.handle(page, {"type": "clearspot", "name": "desk"})
+        assert "desk" not in S.cfg["spots"] and "desk" not in json.loads(sv.CFG_PATH.read_text())["spots"]
+        assert sv.spot_servos("desk") is None
+    _run(go)
+
+
+def test_a_spot_outside_the_limits_or_unsaved_skips_the_look():
+    """Review Focus 2: no spot, a spot past the base limit, a hand-edited one, or one whose look would take
+    the tool down near the table: he skips the look and still greets, from the perch, and nothing raises."""
+    cases = ("unsaved", "past the limit", "hand-edited", "too low")
+    for case in cases:
+        plans = []
+        async def go(case=case):
+            sv.LOGQ.clear()
+            clk = _Clock(); _alive(clk); S.speed = 120.0
+            if case == "too low":                                 # a low perch, and the wrist tipped down there
+                perch = [90.0, 90.0, 30.0, 100.0, 90.0]; S.cfg["perch"] = perch
+                S.cur, S.tgt = perch + [90.0], perch + [90.0]
+                low = list(perch); low[3] = 50.0
+                assert sv.fk(low + [90.0], S.cfg)[0][-1][2] < 5.0 + sv.gestures.FLOOR_MM
+                _spot("desk", 20.0, sv.joint_angles(low, S.cfg)[3])
+                assert sv.spot_servos("desk") is not None          # within the limits: the table is the problem
+            if case == "past the limit":
+                _spot("desk", 80.0); assert sv.spot_servos("desk") is None
+            if case == "hand-edited":
+                S.cfg["spots"] = {"desk": {"base": "left"}}; assert sv.spot_servos("desk") is None
+            perch = sv.perch_servos()
+            undo = _planned(plans)
+            try: task = await _seq(life.Behaviour("seq", ("wave",), spot="desk", why="test"))
+            finally: undo()
+            assert not task.cancelled() and task.exception() is None, task
+            out = task.result()
+            assert out.ok and "waved" in out.text, out
+            assert [n for n, _, _ in plans] == ["wave"] and max(abs(a - b) for a, b in zip(plans[0][1][:5], perch)) < 1.0, plans
+            assert await _wait(lambda: _off(perch) < 0.5, 3), S.cur
+        _run(go, life_mode="dozing", idle_every=600.0)
+
+
+def test_a_seq_at_rest_rises_first_then_looks_then_gestures():
+    plans = []
+    async def go():
+        clk = _Clock(); _alive(clk); S.speed = 120.0
+        sv.REST_DESCENT_DPS = 60.0                                 # (only to keep the test short)
+        _spot("desk", 30.0); spot = sv.spot_servos("desk"); assert spot is not None
+        rest = _rest(); S.cur, S.tgt = list(rest), list(rest)
+        S.life_placed = True
+        zs, w = _heights(); undo = _planned(plans)
+        try: task = await _seq(life.Behaviour("seq", ("wave", "perk"), spot="desk", why="place: desk"))
+        finally: w.cancel(); undo()
+        out = task.result()
+        assert out.ok, out
+        _never_back_down(zs)
+        assert [n for n, _, _ in plans] == ["wave", "perk"], plans
+        for _, home, frames in plans:                              # both from the spot (the look came first)...
+            assert max(abs(a - b) for a, b in zip(home[:5], spot)) < 1.0, (home, spot)
+            assert frames is not None                              # ...each jittered on its own (R1)
+        assert await _wait(lambda: _off(spot) < 0.5, 3), S.cur     # and he stays facing it
+        assert sv.life_pose() == "other" and not S.life_placed
+    _run(go, life_mode="dozing", idle_every=600.0)
+
+
+def _fastest(seen, secs=0.2):
+    """The fastest any joint moved over secs, in degrees a second, from (t, servo values) samples."""
+    out = 0.0
+    for i, (t, a) in enumerate(seen):
+        for t2, b in seen[i + 1:]:
+            if t2 - t >= secs: out = max(out, max(abs(b[j] - a[j]) for j in range(5)) / (t2 - t)); break
+    return out
+
+
+def test_the_look_is_no_faster_than_LOOK_DPS():
+    """A look moves at LOOK_DPS at most, with the slider and the gesture speed flat out. From a pose off the
+    perch (shoulder and elbow move too) it is a pose change nobody asked for: REST_DESCENT_DPS."""
+    async def go():
+        clk = _Clock(); _alive(clk); S.speed = 180.0
+        _spot("desk", 60.0); spot = sv.spot_servos("desk")
+        for start in ("perch", "placed"):
+            if start == "placed":
+                S.cur[:5] = S.tgt[:5] = [START[0], START[1] + 12.0, START[2] - 10.0, START[3], START[4]]
+                await asyncio.sleep(0.1)
+            far = max(abs(spot[i] - S.cur[i]) for i in range(5)); cap = sv.LOOK_DPS if start == "perch" else sv.REST_DESCENT_DPS
+            seen = []
+            async def watch():
+                while True: seen.append((time.time(), list(S.cur))); await asyncio.sleep(0.02)
+            w = asyncio.create_task(watch()); t0 = time.time()
+            try: task = await _seq(life.Behaviour("seq", (), spot="desk", why="test"))
+            finally: w.cancel()
+            assert task.result().ok and _off(spot) < 1.0, (start, task.result(), S.cur)
+            assert time.time() - t0 >= 0.95 * far / cap, (start, time.time() - t0, far)
+            assert 0.5 * cap < _fastest(seen) <= 1.05 * cap, (start, _fastest(seen))
+            assert await _wait(lambda: _off(spot) < 0.2, 3)
+            S.cur[:5] = S.tgt[:5] = list(START[:5]); await asyncio.sleep(0.1)
+    _run(go, life_mode="dozing", idle_every=600.0, gesture_speed=180.0)
+
+
+def test_a_hand_during_the_look_stops_it_and_eases_back():
+    """Review Focus 5, the movement half: a hand during the look, or during a gesture of the seq (a mock),
+    stops him where he is, nothing more of the seq runs, and he eases back once it has gone 3 s."""
+    for phase in ("look", "mock"):
+        plans = []
+        async def go(phase=phase):
+            sv.LOGQ.clear()
+            clk = _Clock(); ht = _alive(clk); S.speed = 120.0
+            _spot("appy", 60.0); spot = sv.spot_servos("appy")
+            undo = _planned(plans)
+            try:
+                sv.life_start(life.Behaviour("seq", ("mock", "perk"), spot="appy", why="test")); task = S.life_task
+                if phase == "look": assert await _wait(lambda: abs(S.cur[0] - START[0]) > 10.0, 5), S.cur   # well into it
+                else: assert await _wait(lambda: S.gesture is not None and _off(spot) > 1.0, 10), (S.cur, spot)
+                ht.hand = True
+                assert await _wait(task.done, 1.0), "the seq went on with a hand in view"
+                assert await _wait(lambda: S.gesture is None, 1.0) and max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) < 1.0, (S.tgt, S.cur)
+                held = list(S.cur); await asyncio.sleep(0.5)
+                assert _off(held[:5]) < 0.2 and _off(START[:5]) > 5.0, (held, S.cur)
+                assert _logged("Life: a hand came close, stopped")
+                assert [n for n, _, _ in plans] == ([] if phase == "look" else ["mock"]), plans    # nothing more of it
+                ht.hand = False; await asyncio.sleep(0.3)
+                assert _off(held[:5]) < 0.2 and S.life_why == "a hand is in view", S.life_why
+                S.hand_at = time.time() - sv.HAND_CLEAR_S - 0.1        # gone for 3 s
+                assert await _wait(lambda: not _idle(), 2), S.life_why
+                assert await _wait(lambda: _idle() and _off(START[:5]) < 0.5, 15), S.cur
+                assert sv.life_pose() == "perch" and "perk" not in [n for n, _, _ in plans], plans
+            finally: undo()
+        _run(go, life_mode="dozing", idle_every=600.0)
+
+
+def test_turn_back_faces_away_from_the_appy_spot():
+    for appy, start in ((50.0, "perch"), (-50.0, "perch"), (None, "perch"), (50.0, "desk")):
+        plans = []
+        async def go(appy=appy, start=start):
+            clk = _Clock(); _alive(clk); S.speed = 120.0
+            if appy is not None: _spot("appy", appy)
+            perch = sv.perch_servos()
+            if start == "desk":                                    # facing the desk: back to the perch first
+                _spot("desk", -40.0); d = sv.spot_servos("desk"); S.cur, S.tgt = d + [90.0], d + [90.0]
+            bases = []
+            async def watch():
+                while True: bases.append(S.cur[0]); await asyncio.sleep(0.02)
+            w = asyncio.create_task(watch()); undo = _planned(plans)
+            try: task = await _seq(life.Behaviour("seq", ("turn_back",), spot="appy", away=True, why="you teased him"))
+            finally: w.cancel(); undo()
+            assert task.result().ok, task.result()
+            (name, home, frames), = plans
+            assert name == "turn_back" and max(abs(a - b) for a, b in zip(home[:5], perch)) < 1.0, (home, perch)
+            away = -1.0 if appy is not None and appy > 0 else 1.0       # the side away from Appy (+1 without one)
+            offs = [o["base"] for _, o in frames if "base" in o]
+            assert offs and all(v * away > 0 for v in offs), (appy, offs)
+            if start == "perch":                                   # no look first: it swung from the perch, one way
+                swing = [b - perch[0] for b in bases]
+                assert max(v * away for v in swing) > 20.0 and min(v * away for v in swing) > -0.5, (appy, min(swing), max(swing))
+            assert await _wait(lambda: _off(perch) < 0.5, 3), S.cur
+        _run(go, life_mode="dozing", idle_every=600.0)
+
+
+def test_a_jittered_mirrored_turn_back_never_leaves_the_joint_limits():
+    """facing(vary(turn_back)) at the largest size the mood and the setting allow, from perches near either
+    end of the base: every keyframe in the limits, scaled down by plan() where it would not fit, refused
+    where even the smallest scale would not. Never sent as it is."""
+    J = S.cfg["joints"]
+    def inside(s): return all(min(J[i]["min"], J[i]["max"]) - 1e-6 <= s[i] <= max(J[i]["min"], J[i]["max"]) + 1e-6 for i in range(5))
+    seen = {"full": 0, "scaled": 0, "refused": 0}
+    async def go():
+        for base in (20.0, START[0], 120.0, 160.0):
+            home = list(START); home[0] = base
+            for sign in (1.0, -1.0):
+                for seed in range(30):
+                    frames = sv.gestures.facing(sv.gestures.vary(("turn_back",), random.Random(seed)), sign)
+                    (steps, scale, why), size = sv.plan_gesture("turn_back", home, 1.2, frames)
+                    if steps is None: seen["refused"] += 1; continue
+                    assert all(inside(t) for _, t in steps), (base, sign, seed)
+                    seen["full" if scale >= size - 1e-6 else "scaled"] += 1
+        # and for real, from a perch near the base's end with Appy on the other side: what is sent stays inside
+        S.cfg["perch"] = [120.0] + list(START[1:5]); S.cur, S.tgt = S.cfg["perch"] + [90.0], S.cfg["perch"] + [90.0]
+        clk = _Clock(); _alive(clk); S.speed = 120.0
+        _spot("appy", -60.0)
+        sent = []
+        async def watch():
+            while True: sent.append(list(S.tgt)); await asyncio.sleep(0.01)
+        w = asyncio.create_task(watch())
+        try: task = await _seq(life.Behaviour("seq", ("turn_back",), size=1.2, spot="appy", away=True, why="test"))
+        finally: w.cancel()
+        assert task.result().ok and "(at " in S.gesture_last, (task.result(), S.gesture_last)
+        assert all(inside(s) for s in sent), max(s[0] for s in sent)
+        assert max(s[0] for s in sent) > 145.0, max(s[0] for s in sent)     # it did swing toward that end
+    _run(go, life_mode="dozing", idle_every=600.0, gesture_size=1.5)
+    assert all(seen.values()), seen
+
+
 # --------------------------------------------------------------------------- the chatty test mode
 
 def test_chatty_test_mode_changes_only_how_soon_he_moves():
