@@ -174,7 +174,10 @@ all. Replacing PnP with a homography would have silently absorbed a 95 mm shape 
 homography also has no camera position to cast a ray from, so it cannot handle a point above
 the table.
 
-**Detection thread.** Lazily loads YOLO-World with editable text prompts. NMS runs across classes
+**Detection thread.** Lazily loads YOLO-World with editable text prompts: `detect_model`, by default
+`yolov8m-worldv2.pt` (downloaded into `weights/` the first time; the old `yolov8s-world.pt` is the
+fallback when it can't be had). On the bench frame the medium v2 found both pairs of pliers for
+"yellow pliers" where the small v1 found one, and costs 12 ms a frame on the GPU. NMS runs across classes
 (one object is one box, not a "pen" and a "pencil"), and `merge_parts()` folds a box lying mostly
 inside a bigger one into it: YOLO-World boxes the jaws, the handles and the whole of one pair of
 pliers separately, and each used to be a pickable target with its own centre. Each detection is then

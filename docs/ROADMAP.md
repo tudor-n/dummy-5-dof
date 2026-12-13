@@ -167,7 +167,11 @@ baseline.
 - **Retire the dead code.** `vision_agent.py` and `vision_config.json` are orphaned; nothing
   imports them. `debug-8a3ee4.log` is committed instrumentation output, though it earned its keep
   once - the pixel coordinates in it helped confirm the calibration resolution.
-- **Switch to `yolov8s-worldv2.pt`.** Downloaded but unused; `vision.py` still hardcodes v1.
+- ~~**Switch to `yolov8s-worldv2.pt`.**~~ Done differently: on the bench frame the small v2 was no
+  better than v1 (lower confidences, missed "pliers"), the medium v2 clearly was, and it is now the
+  default (`detect_model`). Cropping the frame to the table before detecting was also tried and
+  was worse every time, but only on a 640-wide frame scaled up, which has no detail to gain: worth
+  trying again on a full-resolution frame.
 - **Automated regression on real hardware.** `test_geometry.py` covers the maths offline. Nothing
   covers "the arm actually goes where it is told", and that gap is where every bug in this project
   has lived.
