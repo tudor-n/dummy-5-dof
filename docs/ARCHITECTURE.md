@@ -190,9 +190,16 @@ average to 0°, not 90°), its name the one it got most often. Once a pickable t
 rounds running it is locked as the target, and it stays the target while it lives and stays
 pickable, however the confidences move: before, only the top box was followed, so two objects
 trading the top place reset it every round and a spoken pick waiting for three steady frames
-timed out. `best_target()` returns the lock; the Pick button waits for one. `_axis()` finds
-each object's long axis with Otsu plus `fitLine`, then converts it to a jaw-closing angle
-in table coordinates, because a gripper has to close *across* a pen, not along it.
+timed out. `best_target()` returns the lock; the Pick button waits for one. Each box is then
+outlined by MobileSAM (`weights/mobile_sam.pt`, ~40 MB, downloaded the first time Detect runs;
+`detect_segment` in vision.json turns it off) and `_footprint()` lays the outline onto the table,
+where the camera's foreshortening no longer distorts distances and angles. The grasp point is the
+outline's area centroid when that is solidly on the object, otherwise the nearest part at least 60%
+as thick as the thickest: an open pair of pliers has its centroid in the gap between the handles.
+The jaws close across the object's long axis *around that point*, and the object's width across it
+there is reported. Something round there gets no jaw angle, and the wrist roll is left alone. When
+MobileSAM can't be had, `_axis()` falls back to the old way: Otsu inside the box plus `fitLine`,
+which only works for a dark object on a light table (it found garbage angles on the black mat).
 
 **Calibration data** lives in `vision.json`: arm-measured marker positions, the raw
 `touched` recordings (with the wrist pitch and roll each was taken at), pick settings, and
