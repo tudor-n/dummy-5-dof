@@ -101,7 +101,7 @@ class FakeVision:
     def __init__(self, **kw):
         self.s = settings(**kw); self.roll = {"zero": 168.6, "sign": -1}
         self.tip_cur = self.tip_tgt = self.jaw_deg = None
-        self.dets, self.dets_t, self.detect_on, self.track = [], 0.0, True, []
+        self.dets, self.dets_t, self.detect_on = [], 0.0, True
 
     def table_z(self, x, y): return TABLE_Z
     def pose_health(self): return True, "ok"

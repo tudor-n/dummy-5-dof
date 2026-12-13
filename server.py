@@ -1251,7 +1251,8 @@ async def handle(ws, m):
         else: start_pick(V.click[0], V.click[1], None)
     elif t == "pick_detected":
         b = V.best_target()
-        if not b: log("Nothing detected. Turn on Detect and make sure the object is visible.", "warn")
+        if not b: log("Nothing to pick: no object within reach has been seen steadily. Is Detect on and the object "
+                      "in view, clear of the arm?", "warn")
         else:
             log(f"picking {b['name']} ({b['conf']:.2f}) at ({b['x']:.1f}, {b['y']:.1f})")
             start_pick(b["x"], b["y"], b["closing"], b["name"])
@@ -1420,7 +1421,7 @@ async def voice_sight(obj, secs=8.0):
     t0 = time.time()
     while time.time() - t0 < secs:
         b = V.best_target() if V is not None else None
-        if b and len(V.track) >= 3 and (obj is None or b["name"] == obj): return b
+        if b and (obj is None or b["name"] == obj): return b       # the target has been seen steadily already
         await asyncio.sleep(0.1)
     return None
 

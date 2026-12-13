@@ -181,7 +181,16 @@ pliers separately, and each used to be a pickable target with its own centre. Ea
 marked with why it can't be picked, if it can't: `weak` (under `detect_conf`, 0.25; kept only for
 checking a pick, not drawn), `arm` (the arm's projected link chain runs through the middle of the
 box: the default prompts include "metal tool"), or `reach` (`can_pick()` in server.py finds no
-straight way down onto it). Those are drawn grey and never become the target. `_axis()` finds
+straight way down onto it). Those are drawn grey and never become the target.
+
+**The target.** `Tracks` follows objects from round to round: a detection joins the nearest track
+within 30 mm or starts one, and a track unseen for 5 rounds is dropped. A track's position is the
+median of its last 7, its jaw angle their axis mean (`mean_axis()`: doubled angles, so 179° and 1°
+average to 0°, not 90°), its name the one it got most often. Once a pickable track has been seen 3
+rounds running it is locked as the target, and it stays the target while it lives and stays
+pickable, however the confidences move: before, only the top box was followed, so two objects
+trading the top place reset it every round and a spoken pick waiting for three steady frames
+timed out. `best_target()` returns the lock; the Pick button waits for one. `_axis()` finds
 each object's long axis with Otsu plus `fitLine`, then converts it to a jaw-closing angle
 in table coordinates, because a gripper has to close *across* a pen, not along it.
 

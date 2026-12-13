@@ -493,13 +493,16 @@
     if (c) { txt($('tx'), f1(c.x)); txt($('ty'), f1(c.y)); txt($('tz'), f1(c.z)); }
     renderHold();
     tog($('cdet'), 'on', V.detect);
-    // the first detection that can be picked: the others are out of reach, or the arm itself
-    var d = null, nd = 0;
+    // the target: an object seen steadily that can be picked; d is the first pickable detection, which
+    // may not have been seen for long enough yet; the others are out of reach, or the arm itself
+    var g = V.target, d = null, nd = 0;
     each(V.dets, function (e) { if (e.why == null) { nd++; if (!d) d = e; } });
-    tog(cam.querySelector('[data-a=pickd]'), 'dis', !(V.detect && d) || held());
+    if (g === undefined) g = d;    // an older server sends no target: its first pickable detection was it
+    tog(cam.querySelector('[data-a=pickd]'), 'dis', !(V.detect && g) || held());
     var p = promptText(); txt($('cprompt'), p || 'tap to type objects…'); tog($('cprompt'), 'f', !p);
     var o = V.dets[0];
-    txt($('cdets'), d ? d.name + ' ' + d.conf.toFixed(2) + ' · X ' + f0(d.x) + ' Y ' + f0(d.y) + (d.closing != null ? ' · jaws ' + f0(d.closing) + '°' : '') + (nd > 1 ? '   (+' + (nd - 1) + ' more)' : '')
+    txt($('cdets'), g ? g.name + ' ' + g.conf.toFixed(2) + ' · X ' + f0(g.x) + ' Y ' + f0(g.y) + (g.closing != null ? ' · jaws ' + f0(g.closing) + '°' : '') + (nd > 1 ? '   (+' + (nd - 1) + ' more)' : '')
+      : d ? d.name + ' ' + d.conf.toFixed(2) + ' · watching…'
       : o ? o.name + ' ' + o.conf.toFixed(2) + (o.why == 'arm' ? ' · on the arm? move the arm away' : ' · out of reach')
       : (V.detect ? 'no detections' : 'detect is off'));
   }
