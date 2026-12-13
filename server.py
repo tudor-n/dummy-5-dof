@@ -1893,16 +1893,16 @@ async def voice_act(cmd, say, arg=None, ev=None):
     if cmd == "stop":       # stop never moves anything: it works in dry run and with no page open too
         voice_cancel(); await handle(VOICE, {"type": "stop"}); return "stopped", True
     if cmd in ("confirm", "cancel"): return voice_answer(cmd == "confirm")
+    own = ev is not None and ev.get("intent") == "appy_own" and (cmd in GESTURE_FOR or cmd == "trick")
+    if own and not HEAR.s["dry_run"]:   # Appy's own idea: never with a hand in view, and a hand stops it (as his own
+        why = appy_own_gate(time.time())    # moves); checked before the "no" below, so it never answers Tudor's yes
+        if why: S.gesture_last = f"didn't move: {why}"; return S.gesture_last, False
     if S.voice_ask: voice_answer(False)          # anything else said while a pick waits for yes is a no
     fn, flags = VOICE_DO.get(cmd, (None, ""))
     if HEAR.s["dry_run"] and "q" not in flags: return "dry run, not acted on", True
     if not S.clients: return "refused: no page is open", False
     # a reaction cancels what is running only if it will really move, and never a relax fold
     if cmd in GESTURE_FOR or cmd == "trick":
-        own = ev is not None and ev.get("intent") == "appy_own"
-        if own:                 # Appy's own idea: never with a hand in view, and a hand stops it (as his own moves)
-            why = appy_own_gate(time.time())
-            if why: S.gesture_last = f"didn't move: {why}"; return S.gesture_last, False
         if LIFE is None:
             return await voice_gesture(GESTURE_FOR.get(cmd) or random.choice(("nod", "shake", "wave", "bow", "dance")), spoken=True)
         before = S.voice_task
@@ -2091,8 +2091,13 @@ def life_near(now):
 def appy_own_gate(now):
     """Why a move of Appy's own idea (appy_own) may not start now, or ''. Appy never moves the arm near Tudor's
     hands: as with his own moves, not with a hand in view, nor blind, nor in the hush after the controls; and only
-    while life runs (life_tick is what stops it when a hand comes, so without it nothing would)."""
+    while life runs (life_tick is what stops it when a hand comes, so without it nothing would). Never while he
+    holds something (a dance or a mock opens the gripper), while a pick waits for Tudor's yes (Appy's joke must
+    not answer it), or from a pose a person put him in (life_placed, off the perch: it stays set)."""
     if LIFE is None or life_mode() == "off": return "life is off, so no hand check would stop it"
+    if S.held: return "holding something"
+    if S.voice_ask: return "waiting for yes"
+    if S.life_placed and life_pose() == "other": return "he's been put somewhere by hand"
     return life_near(now)
 
 def life_place():
@@ -2105,7 +2110,7 @@ def life_ctx(why=None):
     """What Life needs to know now: may he move on his own (the gates), where the arm is, where Tudor is, and
     whether Appy's focus mode means calm."""
     if why is None: why = life_gates(time.time())
-    return life.Ctx(mode=life_mode(), can_move=not why, pose=life_pose(), quiet=life_quiet(),
+    return life.Ctx(mode=life_mode(), can_move=not why, hand=why == "a hand is in view", pose=life_pose(), quiet=life_quiet(),
                     idle_every=life_setting("idle_every", 120.0, 30.0, 600.0), placed=S.life_placed,
                     chatty=life_chatty(), place=life_place(), calm=APPY.alive() and APPY.mode == "focus")
 
@@ -2205,6 +2210,9 @@ async def life_seq_steps(b):
     done = []
     def short(why): return Outcome(why + (f" (after he {' and '.join(done)})" if done else ""), False)
     def held():                 # between two steps (no move of his own running), what life_tick would stop him for
+        why = gesture_check()   # and what cancels any voice task: Live off, a pick, ..., the last page gone (in the
+        if why: return why      # gap after a gesture voice_cancel() finds only the finished one to cancel)
+        if not S.clients: return "no page is open"
         if not mine: return ""
         now = time.time()
         if now - S.hand_at < HAND_CLEAR_S: S.life_resume = True; return "a hand came close"
@@ -2282,7 +2290,9 @@ def life_tick(now):
     if S.life_resume and not why:
         S.life_resume = False
         if life_pose() == "other": return life_start(life.Behaviour("back", why="the hand has gone"))
+    greeted = LIFE.mood.greeted
     b = LIFE.step(life_ctx(why))
+    if LIFE.mood.greeted != greeted: life_save()       # a place greeting: a restart the same day won't greet again
     if b is not None and not why: life_start(b)
 
 def life_tick_safe(now):
@@ -2716,14 +2726,16 @@ async def appy_watch(jid, ev, tasks, before_pick):
     if more: await asyncio.wait(more)
     line, lvl = APPY.outcome(jid)
     cancelled = any(t.cancelled() for t in tasks + more)
+    raised = next((t.exception() for t in tasks + more if t.done() and not t.cancelled() and t.exception() is not None), None)
     out = next((t.result() for t in tasks if t.done() and not t.cancelled() and t.exception() is None
                 and isinstance(t.result(), Outcome)), None)      # a rise then a reaction says how it ended
-    ok = not cancelled and ev.get("ok", True) and lvl != "err" and (out is None or out.ok)
+    ok = not cancelled and raised is None and ev.get("ok", True) and lvl != "err" and (out is None or out.ok)
     cmd = ev.get("cmd")
     if cmd in ("pick", "bring"): ok = ok and S.held is not None
     if cmd in ("put_down", "put_back"): ok = ok and S.held is None
     if cmd == "relax": ok = ok and (S.limp & 0x0F) == 0x0F
-    text = "stopped before it finished" if cancelled else out.text if out else line or ev.get("result") or S.gesture_last
+    text = "stopped before it finished" if cancelled else f"failed: {type(raised).__name__}: {raised}" if raised is not None \
+        else out.text if out else line or ev.get("result") or S.gesture_last
     APPY.finish(jid, ok, text, held=(S.held["name"] or "something") if S.held else None)
 
 async def appy_say(req):

@@ -227,6 +227,12 @@ class Ctx:
     placed: bool = False         # a person put the arm where it is (manual or spoken move): Dozing won't settle it
     chatty: bool = False         # the chatty test mode (voice.json "chatty"): idle moves every CHATTY_IDLE_S
     place: str = "unknown"       # where Tudor is: fresh from Appy or "unknown" (the server decides)
+    hand: bool = False           # the closed gate is a hand in view: the one a place greeting waits out
+
+
+def _placed_off_perch(ctx):
+    """A person put him somewhere other than the perch or rest: nothing of Appy's or of a place moves him from there."""
+    return ctx.placed and ctx.pose == "other"
 
 
 class Life:
@@ -314,8 +320,8 @@ class Life:
 
     def react(self, reaction, ctx, intent="tudor_asked", feed=True):
         self._quiet = ctx.quiet
-        if feed:
-            self.mood.feed(FEEDS.get(reaction, "command"))
+        if feed:                             # Appy's own order is attention, never Tudor's praise, hello or thanks
+            self.mood.feed("command" if intent == "appy_own" else FEEDS.get(reaction, "command"))
         self._bump(); self._rest_told = False
         if intent == "appy_own" and not self._appy_calm(ctx) and self._appy_free():
             return self._own_order(reaction, ctx)
@@ -366,7 +372,7 @@ class Life:
         about = intent == "appy_about"
         if not about:
             self.mood.feed(intent)
-        if self._appy_calm(ctx):
+        if self._appy_calm(ctx) or _placed_off_perch(ctx):      # placed by hand: the mood hears it, he stays put
             return None
         now = self.clock()
         if about:
@@ -419,11 +425,13 @@ class Life:
         if ctx.mode == "off":
             self._pending = None
             return None
+        now = self.clock()
+        if self._pending and (now - self._pending[1] > PLACE_WAIT_S or not (ctx.can_move or ctx.hand)
+                              or _placed_off_perch(ctx)):
+            self._pending = None             # only a hand is waited out (PLACE_WAIT_S); any other closed gate (a limp
+                                             # arm too), or a pose a person placed, drops it
         if ctx.pose == "limp":
             return None
-        now = self.clock()
-        if self._pending and now - self._pending[1] > PLACE_WAIT_S:
-            self._pending = None             # the hand never came free: too late to greet
         if self._pending and ctx.can_move:
             ev, self._pending = self._pending[0], None
             b = self._place_behaviour(ev, ctx)

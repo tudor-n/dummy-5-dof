@@ -93,6 +93,15 @@ def test_dance_without_the_clap_never_touches_the_gripper():
     assert all(s[5] is None for _, s in steps)
 
 
+def test_mock_without_the_clap_keeps_its_head_bobs():
+    steps, _, why = plan("mock", clap=False)
+    assert steps and len(steps) == len(G.GESTURES["mock"]) and all(s[5] is None for _, s in steps), (steps, why)
+    assert len({round(s[3], 3) for _, s in steps}) > 1, steps                      # the head still bobs
+    fr = [(t, {k: v for k, v in o.items() if k != "grip"}) for t, o in G.GESTURES["mock"]]
+    assert plan("mock", clap=False)[0] == plan("mock", frames=fr)[0]             # only the grip key went
+    assert len(plan("dance", clap=False)[0]) == len(G.GESTURES["dance"]) - 4      # the dance: as before, no clap pause
+
+
 def test_wake_stretches_looks_around_and_ends_home():
     steps, scale, why = plan("wake")
     assert steps and scale == 1.0, why
@@ -190,6 +199,17 @@ def test_vary_jitters_offsets_and_times_but_keeps_home_and_the_clap():
             if k != "grip": assert 0.88 * abs(v) - 1e-9 <= abs(o1[k]) <= 1.12 * abs(v) + 1e-9 and o1[k] * v > 0, (k, v, o1[k])
         if "grip" in o0: assert o1["grip"] == o0["grip"]
         if not o0: assert o1 == {}
+
+
+def test_vary_keeps_the_grippers_net_travel_at_zero():
+    """The 360 gripper takes speed commands: travel is speed x time. Each open / close pair is jittered by one
+    factor, so a mock or a clap leaves it where it was."""
+    import random
+    for name in ("mock", "dance"):
+        for seed in range(50):
+            fr = G.vary((name,), random.Random(seed))
+            assert abs(sum(t * o.get("grip", 0) for t, o in fr)) < 1e-9, (name, seed)
+            assert len({round(t, 6) for t, o in fr if "grip" in o}) > 1 or name == "dance", (name, seed)   # still jittered
 
 
 def test_breathe_and_yawn_are_slow_and_smooth():

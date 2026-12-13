@@ -77,12 +77,18 @@ VERB = {"nod": "nod", "shake": "shake his head", "dance": "dance", "wave": "wave
 def vary(names, rng, amount=0.12):
     """The keyframes of each named gesture, one after another, every offset and duration scaled by
     its own factor in [1-amount, 1+amount] so no two are alike. Home ({}) stays home and the
-    gripper is never jittered (the clap must stay symmetric)."""
+    gripper's speed is never jittered; the 360 gripper moves by speed x time, so each open / close
+    pair of keyframes shares the open one's duration factor and its net travel stays zero."""
     def f(): return rng.uniform(1 - amount, 1 + amount)
     out = []
     for name in names:
+        pair = None                  # the open keyframe's duration factor, until its close
         for t, o in GESTURES[name]:
-            out.append((t * f(), {k: (v if k == "grip" else v * f()) for k, v in o.items()}))
+            k = f()                  # drawn for every keyframe all the same, so seeded runs stay as they were
+            if "grip" in o:
+                if pair is None: pair = k
+                else: k, pair = pair, None
+            out.append((t * k, {n: (v if n == "grip" else v * f()) for n, v in o.items()}))
     return out
 
 
@@ -111,7 +117,10 @@ def plan(name, home, joints, tip_z, floor_z, size=1.0, clap=True, frames=None):
     floor_z  the lowest the tool may go, mm (the table + FLOOR_MM)
     Returns (steps, scale, why): steps is [(seconds, [6 servo targets])] with the gripper None
     where it isn't touched, ending at `home`; or None with why it can't fit anywhere near here."""
-    frames = [(t, o) for t, o in (frames if frames is not None else GESTURES[name]) if clap or "grip" not in o]
+    # Without the clap: a keyframe that only claps is dropped (the dance), one that also moves loses its grip
+    # (the mock keeps its head bobs)
+    frames = [(t, o if clap else {k: v for k, v in o.items() if k != "grip"})
+              for t, o in (frames if frames is not None else GESTURES[name]) if clap or set(o) != {"grip"}]
     # A gesture that uses the gripper sets it in every keyframe: back to the 90 brake unless that
     # keyframe claps, so the 360 servo is never left driving into its stop.
     grips = any("grip" in o for _, o in frames)
