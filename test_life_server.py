@@ -1100,8 +1100,14 @@ def test_setspot_saves_the_direction_and_clearspot_removes_it():
     async def go():
         sv.LOGQ.clear()
         page = next(iter(S.clients))
+        sv.V, _ = _eyes()
         pose = list(START); pose[0] = 120.0; pose[3] = 80.0
         S.cur, S.tgt = list(pose), list(pose)
+        sv.V.pose_health = lambda: (False, "no markers")          # facing it, the camera can't see his markers
+        await sv.handle(page, {"type": "setspot", "name": "desk"})
+        assert "desk" not in (S.cfg.get("spots") or {}) and not sv.CFG_PATH.exists(), S.cfg.get("spots")
+        assert _logged('Spot "desk" not saved: the camera can\'t see his markers here')
+        sv.V.pose_health = lambda: (True, "")
         S.limp = 0x01                                             # a relaxed base: its target isn't where it is
         await sv.handle(page, {"type": "setspot", "name": "desk"})
         assert "desk" not in (S.cfg.get("spots") or {}) and not sv.CFG_PATH.exists(), S.cfg.get("spots")
@@ -1245,6 +1251,40 @@ def test_a_hand_during_the_look_stops_it_and_eases_back():
                 assert sv.life_pose() == "perch" and "perk" not in [n for n, _, _ in plans], plans
             finally: undo()
         _run(go, life_mode="dozing", idle_every=600.0)
+
+
+def test_a_seq_not_his_own_cancelled_mid_look_or_rise_holds_where_it_is():
+    """A seq run as some other voice task (an Appy order: not S.life_task, so voice_cancel() doesn't hold it)
+    cancelled mid-look or mid-rise by something other than STOP holds where it is, never finishing the move at
+    the slider's speed; and a target the canceller has already set is left alone."""
+    for phase, how in (("look", "last page"), ("rise", "another command"), ("look", "new target"), ("rise", "new target")):
+        async def go(phase=phase, how=how):
+            sv.LIFE = None; S.speed = 180.0
+            _spot("desk", 60.0); spot = sv.spot_servos("desk")
+            rest = _rest(); rest_z = sv.fk(rest, S.cfg)[0][-1][2]
+            if phase == "rise": S.cur, S.tgt = list(rest), list(rest)
+            task = S.voice_task = asyncio.create_task(sv.life_seq(life.Behaviour("seq", ("wave",), spot="desk", why="test")))
+            await asyncio.sleep(0)
+            assert S.life_task is not task and S.rise_task is not task
+            if phase == "look": assert await _wait(lambda: abs(S.cur[0] - START[0]) > 10.0, 5), S.cur
+            else: assert await _wait(lambda: _tip() > rest_z + 15.0, 10), _tip()
+            new = None
+            if how == "last page": sv.client_gone(next(iter(S.clients)))
+            else:
+                sv.voice_cancel()
+                if how == "new target": new = list(S.cur[:5]); new[1] += 3.0; S.tgt[:5] = list(new)   # a command's own move
+            try: await asyncio.wait_for(task, 2)
+            except asyncio.CancelledError: pass
+            assert task.cancelled(), task
+            if new is not None:
+                assert S.tgt[:5] == new, (S.tgt, new)                  # left alone
+                return
+            assert max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) < 1.0, (S.tgt, S.cur)
+            held = list(S.cur); await asyncio.sleep(0.6)
+            assert _off(held[:5]) < 0.2, (phase, how, held, S.cur)       # held, not driven on
+            assert _off(spot) > 5.0 and _off(START[:5]) > 1.0, (phase, S.cur)
+            assert S.gesture is None
+        _run(go, life_mode="dozing")
 
 
 def test_turn_back_faces_away_from_the_appy_spot():

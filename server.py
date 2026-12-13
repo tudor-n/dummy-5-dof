@@ -935,6 +935,11 @@ async def turn_to(dest):
         if not await settle(): hold_here(); return False
         S.tool = tool_from_tgt()
         return True
+    except asyncio.CancelledError:
+        # Cancelled from outside (another command, voice off, the last page): voice_cancel() holds only his own
+        # moves, so held here; unless whoever cancelled has already given the arm a target of its own.
+        if S.tgt[:5] == list(dest): hold_here()
+        raise
     finally:
         S.slow = 0.0
 
@@ -1402,6 +1407,9 @@ async def handle(ws, m):
         log(f"No such spot: {str(m.get('name'))[:40]!r}", "warn")
     elif t == "setspot" and S.limp & 0x0F:
         log("Spot not saved: an arm joint is relaxed, so its target is not where it is. Wake it and jog it there first.", "warn")
+    elif t == "setspot" and not markers_seen():
+        # facing it, life would hold still (it can't see hands there) and never ease back
+        log(f'Spot "{m["name"]}" not saved: the camera can\'t see his markers here', "warn")
     elif t in ("setzero", "flip", "setlim", "links", "setrest", "setperch", "setspot", "clearspot"):
         if t == "setzero":
             i = int(m["joint"]); S.cfg["joints"][i]["zero"] = round(S.tgt[i], 1)
@@ -2033,9 +2041,13 @@ def life_sight(now):
         hand = bool(ob.hand)
     except Exception: return "blind"
     if hand: S.hand_at = now; return "hand"
-    try: on_arm = bool(V.pose_health()[0])
-    except Exception: on_arm = False       # unknown is not safe
-    return "" if on_arm else "away"
+    return "" if markers_seen() else "away"
+
+def markers_seen():
+    """The camera sees the markers around the arm, so it would see a hand near it (life_sight's 'away' if not)."""
+    if V is None: return False
+    try: return bool(V.pose_health()[0])
+    except Exception: return False         # unknown is not safe
 
 def life_gates(now):
     """'' when he may start a move of his own, else the first reason he may not."""
@@ -2143,7 +2155,12 @@ async def life_seq(b):
     why = gesture_check()
     if why: return Outcome(f"didn't move: {why}", False)
     if life_pose() == "rest" or low_over_rest():
-        if not await rise(): return short("stopped getting up")
+        try: up = await rise()
+        except asyncio.CancelledError:      # as turn_to: held unless the target is no longer one of rise()'s
+            ups = [wp + [90.0] for wp in rest_approach(rest_servos()[0])] + [perch_servos()]
+            if any(max(abs(a - b) for a, b in zip(S.tgt[:5], u)) < 1e-6 for u in ups): hold_here()
+            raise
+        if not up: return short("stopped getting up")
         done.append("got up")
     turn = "turn_back" in b.names
 
