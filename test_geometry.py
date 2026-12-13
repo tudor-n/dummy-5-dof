@@ -1379,7 +1379,7 @@ def run_seq(make, refuse=(), crash_at=None, held=None, tgt=None, no_path=False):
     async def nap(t): seen.append(("sleep", None, S.S.tgt[5]))
     s = copy.deepcopy(V.DEFAULT_SETTINGS); s.update(grip_open=130.0, grip_close=50.0, z_floor=0.0, z_grasp_offset=-34.0, hover=130.0)
     saved = (S.V, S.move_tip, S.wait_arrived, S.arrive, S.vertical_path, S.asyncio.sleep, S.S.live, list(S.S.tgt), list(S.S.cur), S.S.held)
-    S.V = types.SimpleNamespace(s=s, table_z=lambda x, y: 5.0, roll={"zero": 90.0, "sign": 1})
+    S.V = types.SimpleNamespace(s=s, table_z=lambda x, y: 5.0, roll={"zero": 90.0, "sign": 1}, detect_on=False)
     S.move_tip, S.wait_arrived, S.arrive, S.asyncio.sleep = move_tip, arrived, arrive, nap
     if no_path: S.vertical_path = lambda *a, **k: None
     S.S.live = True; S.S.tgt[5] = S.S.cur[5] = 90.0; S.S.held = held
