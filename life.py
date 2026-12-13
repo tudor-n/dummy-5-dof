@@ -94,8 +94,8 @@ class Mood:
             self.grudge = _clamp(self.grudge + amount, 0.0, 1.0)
         self.events.append({"t": now, "what": kind, "effect": which + ("+" if amount > 0 else "-")})
 
-    def energy(self, quiet):
-        """0..1 from the hour: 0.2 in quiet hours; 0.5 at their end, 0.9 at 11:00, 0.7 at 15:00,
+    def energy(self, quiet, out=False):
+        """With out (Tudor is out), at most 0.3. 0..1 from the hour: 0.2 in quiet hours; 0.5 at their end, 0.9 at 11:00, 0.7 at 15:00,
         0.5 again by their start; a little extra just after an interaction."""
         w = self.wall()
         h = w.hour + w.minute / 60.0
@@ -114,7 +114,8 @@ class Mood:
                     break
         if self.clock() - self.last_touch < RECENT_S:
             base += 0.1
-        return _clamp(base, 0.0, 1.0)
+        base = _clamp(base, 0.0, 1.0)
+        return min(base, 0.3) if out else base
 
     def attention(self):
         """0..1: how long since anyone touched him, over ATTENTION_FULL_S."""
@@ -190,17 +191,24 @@ OFF_GESTURE = {"yes": "nod", "no": "shake", "praise": "dance", "dance": "dance",
                "thanks": "bow", "scold": "sad", "huh": "huh", "wake": "nod"}
 OFF_TRICKS = ("nod", "shake", "wave", "bow", "dance")
 HIGH, LOW = 0.3, -0.3
+PLACE_WAIT_S = 10.0              # a place reaction waits this long for the hand to be free, then is dropped
+LONG_AWAY_S = 1800.0             # back after this long away: wave and bounce toward where he is now
+CALM_SIZE = 0.6                  # place reactions in quiet hours or Appy's focus are this much smaller
+SPOTS = {"desk": "desk", "workbench": "bench"}
 UNKNOWN = [("any", ("nod",))]         # a reaction we don't know nods, in every mode
 
 
 @dataclass
 class Behaviour:
-    kind: str                    # "gesture", "rise" or "settle"
+    kind: str                    # "gesture", "rise", "settle" or "seq" (rise if down, look at spot, then names)
     names: tuple = ()            # the gestures, for gestures.vary
     frames: list = None          # jittered keyframes (None: play the plain gesture)
     size: float = 1.0            # x the gesture_size setting
     tempo: float = 1.0           # x the gesture speed
     why: str = ""                # for the log and the page
+    spot: str = ""               # face this saved spot first
+    away: bool = False           # face away from spot
+    report: dict = None          # what the server tells Appy about it
 
 
 @dataclass
@@ -213,6 +221,7 @@ class Ctx:
     idle_every: float = 120.0
     placed: bool = False         # a person put the arm where it is (manual or spoken move): Dozing won't settle it
     chatty: bool = False         # the chatty test mode (voice.json "chatty"): idle moves every CHATTY_IDLE_S
+    place: str = "unknown"       # where Tudor is: fresh from Appy or "unknown" (the server decides)
 
 
 class Life:
@@ -226,6 +235,8 @@ class Life:
         self._rest_told = False              # told to rest: Awake stays down until touched, spoken to or the mode changes
         self._mode = None                    # the mode step() last saw
         self._chatty = False                 # the chatty test mode step() last saw
+        self._place = None                   # the place Appy last reported
+        self._pending = None                 # (body, t) of a place event waiting for the hand
 
     def _bump(self):
         self._quiet_since = self.clock()
@@ -239,6 +250,42 @@ class Life:
     def _shaped(self, kind, names, ctx, why, size=1.0):
         return Behaviour(kind, tuple(names), gestures.vary(names, self.rng),
                          size * self.mood.size_mult(ctx.quiet), self.mood.tempo_mult(ctx.quiet), why)
+
+    def presence(self, body):
+        """Appy's {place, first_today, away_s, t}: keep an event when the place changed or he arrived."""
+        place = body.get("place") or "unknown"
+        arrived = bool(body.get("first_today")) or body.get("away_s") is not None
+        changed = place != self._place
+        self._place = place
+        if arrived or changed:
+            self._pending = (dict(body, place=place), self.clock())
+
+    def _place_behaviour(self, ev, ctx):
+        place, m = ev["place"], self.mood
+        score, today = m.score_now(), m.wall().strftime("%Y-%m-%d")
+        away = ev.get("away_s")
+        spot, names, size = None, (), 1.0
+        if bool(ev.get("first_today")) or (away is not None and m.greeted != today):
+            m.greeted = today
+            spot, names, size = "door", ("wave", "perk") + (("nod",) if score > HIGH else ()), 1.15
+        elif away is not None and away >= LONG_AWAY_S:
+            spot, names = SPOTS.get(place, "door"), ("wave", "perk")
+        elif place == "desk":
+            spot, names, size = "desk", ("wave",), 0.7
+        elif place == "workbench":
+            spot, size = "bench", 1.0
+            names = () if ctx.calm else ("dance",) if m.energy(ctx.quiet) > 0.6 else ("perk",)
+        elif place == "corner" and ctx.pose != "rest":
+            spot, names, size = "", ("glance",), 0.8
+        elif place == "out" and ctx.pose != "rest" and score > 0:
+            spot, names, size = "", ("sad",), 0.5
+        else:
+            return None
+        if in_quiet(m.wall().hour, ctx.quiet) or ctx.calm:
+            size *= CALM_SIZE
+        b = self._shaped("seq", names, ctx, "place: " + place, size)
+        b.spot = spot
+        return b
 
     def _pick(self, reaction):
         """A variant (when, names): mood-specific ones replace the plain ones; never the same twice
@@ -276,7 +323,7 @@ class Life:
         return ctx.idle_every * self.rng.uniform(0.5, 1.5)
 
     def _idle_names(self, ctx):
-        att, en, r = self.mood.attention(), self.mood.energy(ctx.quiet), self.rng
+        att, en, r = self.mood.attention(), self.mood.energy(ctx.quiet, ctx.place == "out"), self.rng
         if att > 0.7 and en > 0.6:
             return (r.choice(("glance", "wave")),)
         if att > 0.7 and en <= 0.4:
@@ -289,9 +336,20 @@ class Life:
             self._mode = ctx.mode
         if ctx.chatty != self._chatty:       # switched: the next idle move is drawn again at the new pace
             self._chatty = ctx.chatty; self._next_idle = None
-        if ctx.mode == "off" or ctx.pose == "limp":
+        if ctx.mode == "off":
+            self._pending = None
+            return None
+        if ctx.pose == "limp":
             return None
         now = self.clock()
+        if self._pending and now - self._pending[1] > PLACE_WAIT_S:
+            self._pending = None             # the hand never came free: too late to greet
+        if self._pending and ctx.can_move:
+            ev, self._pending = self._pending[0], None
+            b = self._place_behaviour(ev, ctx)
+            if b:
+                self._bump()
+                return b
         if not ctx.can_move:                 # a move that comes due now is dropped, never queued
             if self._next_idle is not None and now >= self._next_idle:
                 self._next_idle = now + self._idle_gap(ctx)
@@ -300,11 +358,14 @@ class Life:
             if ctx.mode == "awake" and not self._rest_told:
                 self._bump()
                 return self._shaped("rise", (), ctx, "awake")
-            return None                      # dozing at rest: nothing (Part B adds place events)
+            return None                      # dozing at rest: nothing
         # Dozing settles from the perch, or from a pose he got to himself; never from one a person placed
         if ctx.mode == "dozing" and (ctx.pose == "perch" or not ctx.placed) and now - self._quiet_since >= SETTLE_AFTER_S:
             self._bump()
             return self._shaped("settle", ("yawn",), ctx, "nobody around for %d min" % round(SETTLE_AFTER_S / 60))
+        if ctx.mode == "dozing" and ctx.place == "out" and ctx.pose == "perch":
+            self._bump()                     # Tudor went out: settle at once
+            return self._shaped("settle", ("yawn",), ctx, "Tudor is out")
         if in_quiet(self.mood.wall().hour, ctx.quiet) or ctx.calm:
             self._next_idle = None
             return None

@@ -249,6 +249,104 @@ def test_chatty_settles_and_reacts_exactly_like_normal():
         assert (x.names, x.frames, x.size, x.tempo) == (y.names, y.frames, y.size, y.tempo), r
 
 
+# ------------------------------------------------------------------------------- place reactions (Part B)
+
+from life import PLACE_WAIT_S, CALM_SIZE
+
+def _arrive(L, place="doorway", first=True, away=40000.0):
+    L.presence({"place": place, "first_today": first, "away_s": away, "t": t[0]})
+
+def _dz(**kw):
+    return ctx(mode="dozing", **kw)
+
+def test_first_arrival_of_the_day_is_a_big_greeting_toward_the_door():
+    L = life(); _arrive(L)
+    b = L.step(_dz(place="doorway"))
+    assert b.kind == "seq" and b.spot == "door" and b.names[0] == "wave" and "perk" in b.names
+    assert L.mood.greeted == "2026-01-01"
+    L2 = life(); L2.mood.greeted = "2026-01-01"; _arrive(L2, "desk", False, 3600.0)
+    assert b.size > L2.step(_dz(place="desk")).size
+
+def test_a_later_long_absence_gets_a_wave_and_a_bounce():
+    L = life(); L.mood.greeted = "2026-01-01"; _arrive(L, "desk", False, 3600.0)
+    b = L.step(_dz(place="desk")); assert b.names == ("wave", "perk") and b.spot == "desk"
+    L = life(); L.mood.greeted = "2026-01-01"; _arrive(L, "workbench", False, 3600.0)
+    assert L.step(_dz(place="workbench")).spot == "bench"
+    L = life(); L.mood.greeted = "2026-01-01"; _arrive(L, "doorway", False, 3600.0)
+    assert L.step(_dz(place="doorway")).spot == "door"
+
+def test_a_short_return_on_a_greeted_day_is_no_event():
+    L = life(); L.mood.greeted = "2026-01-01"; _arrive(L, "doorway", False, 100.0)
+    assert L.step(_dz(place="doorway")) is None
+
+def test_the_same_place_again_is_no_event():
+    L = life(); L.mood.greeted = "2026-01-01"; _arrive(L, "desk", False, 3600.0)
+    assert L.step(_dz(place="desk")).kind == "seq"
+    L.presence({"place": "desk", "first_today": False, "away_s": None, "t": t[0]})
+    b = L.step(_dz(place="desk")); assert b is None or b.kind != "seq"
+
+def test_settling_at_the_desk_looks_and_waves_small():
+    L = life(); _arrive(L, "corner", False, None); L.step(_dz(place="corner"))
+    _arrive(L, "desk", False, None)
+    b = L.step(_dz(place="desk"))
+    assert b.spot == "desk" and b.names == ("wave",) and b.size <= 0.8 * L.mood.size_mult((23, 8)) + 1e-9
+
+def test_the_bench_is_exciting_unless_appy_is_in_focus():
+    L = life(); _arrive(L, "workbench", False, None)
+    b = L.step(ctx(place="workbench", pose="perch"))
+    assert b.spot == "bench" and b.names == ("dance",)       # noon: energy > 0.6
+    L = life(hour=2); _arrive(L, "workbench", False, None)
+    assert L.step(ctx(place="workbench")).names == ("perk",)
+    L = life(); _arrive(L, "workbench", False, None)
+    b = L.step(ctx(place="workbench", calm=True)); assert b.spot == "bench" and b.names == () and b.kind == "seq"
+
+def test_the_corner_gets_a_glance_and_nothing_at_rest():
+    L = life(); _arrive(L, "corner", False, None)
+    b = L.step(ctx(place="corner")); assert b.names == ("glance",) and b.spot == ""
+    L = life(); _arrive(L, "corner", False, None)
+    assert L.step(_dz(place="corner", pose="rest")) is None
+
+def test_going_out_droops_if_he_likes_tudor_then_dozing_settles():
+    L = life(); L.mood.score = 0.5; _arrive(L, "out", False, None)
+    b = L.step(_dz(place="out")); assert b.names == ("sad",) and b.size <= 0.5 * L.mood.size_mult((23, 8)) + 1e-9
+    t[0] += 1; b = L.step(_dz(place="out")); assert b.kind == "settle"
+    L = life(); L.mood.score = -0.5; _arrive(L, "out", False, None)
+    b = L.step(_dz(place="out")); assert b is None or b.kind != "seq"
+    L = life(); L.mood.score = 0.5; _arrive(L, "out", False, None)
+    assert L.step(_dz(place="out", pose="rest")) is None
+
+def test_out_means_low_energy_in_awake():
+    m = mood(hour=11); assert m.energy((23, 8)) > 0.3 and m.energy((23, 8), out=True) <= 0.3
+    assert mood(hour=2).energy((23, 8), out=True) == mood(hour=2).energy((23, 8))
+
+def test_a_pending_greeting_waits_10s_for_the_hand_then_is_dropped():
+    L = life(); _arrive(L)
+    t[0] += 9; assert L.step(_dz(can_move=False, place="doorway")) is None
+    assert L.step(_dz(place="doorway")).kind == "seq"
+    L = life(); _arrive(L)
+    t[0] += PLACE_WAIT_S + 1; assert L.step(_dz(can_move=False, place="doorway")) is None
+    assert L.step(_dz(place="doorway")) is None
+
+def test_a_newer_place_event_replaces_a_pending_one():
+    L = life(); _arrive(L, "corner", False, None); _arrive(L, "workbench", False, None)
+    assert L.step(ctx(place="workbench")).spot == "bench"
+
+def test_quiet_hours_and_focus_make_place_reactions_small():
+    for kw, hr in ((dict(calm=True), 11), ({}, 2)):
+        L = life(hour=hr); _arrive(L)
+        b = L.step(_dz(place="doorway", **kw)); assert b.size <= CALM_SIZE * L.mood.size_mult((23, 8)) * 1.15 + 1e-9
+    L = life(); _arrive(L, "desk", False, None)
+    assert L.step(_dz(place="desk", calm=True)).size <= CALM_SIZE * 0.7 * L.mood.size_mult((23, 8)) + 1e-9
+
+def test_mode_off_has_no_place_reactions():
+    L = life(); _arrive(L)
+    assert L.step(ctx(mode="off")) is None
+    assert L.step(_dz(place="doorway")) is None
+
+def test_seq_with_no_names_is_shaped_without_crashing():
+    b = life()._shaped("seq", (), ctx(), "x"); assert b.names == () and b.frames == []
+
+
 # ------------------------------------------------------------------------------- runner
 
 def main():
