@@ -188,10 +188,10 @@
     ' </div>',
     // personality: nod, shake, dance (gestures.py; the server runs them)
     ' <div id="vpgper" class="x" style="left:0;top:64px;width:664px;height:408px;display:none">',
-    '  <div id="vper" class="x vrow" data-a="vper" style="left:16px;top:2px;width:260px"><span class="vrl">Personality</span><span class="sw s2" style="right:0;top:9px"><i></i></span></div>',
-    '  <div id="vclap" class="x vrow" data-a="vclap" style="left:288px;top:2px;width:196px"><span class="vrl">Gripper clap</span><span class="sw s2" style="right:0;top:9px"><i></i></span></div>',
+    '  <div id="vper" class="x vrow" data-a="vper" style="left:16px;top:2px;width:150px"><span class="vrl">Personality</span><span class="sw s2" style="right:0;top:9px"><i></i></span></div>',
+    '  <div id="vclap" class="x vrow" data-a="vclap" style="left:178px;top:2px;width:150px"><span class="vrl">Gripper clap</span><span class="sw s2" style="right:0;top:9px"><i></i></span></div>',
     // testing: his own moves every 20-40 s, to watch him and Appy without long waits (only the timing changes)
-    '  <div id="vchat" class="x vrow" data-a="vchat" style="left:496px;top:2px;width:152px"><span class="vrl">Chatty test</span><span class="sw s2" style="right:0;top:9px"><i></i></span></div>',
+    '  <div id="vchat" class="x vrow" data-a="vchat" style="left:340px;top:2px;width:144px"><span class="vrl">Chatty test</span><span class="sw s2" style="right:0;top:9px"><i></i></span></div>',
     '  <div class="x lb" style="left:16px;top:66px">Try</div>',
     '  ' + tryButtons(),
     '  <div id="vglast" class="x vcv" style="left:60px;top:102px;width:588px;height:22px;font-size:13px;line-height:22px;overflow:hidden;white-space:nowrap"></div>',
