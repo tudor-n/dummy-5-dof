@@ -214,6 +214,7 @@ class Vision:
         self.jpg = None; self.seq = 0
         self.annot = None; self.small = None; self.small_key = None   # overlaid frame + its downscaled JPEG
         self.raw = None; self.raw_key = None                          # the plain frame as a small JPEG (Appy)
+        self.full = None; self.full_key = None                        # ...and at full size (Appy's whiteboard)
         self.tip_cur = self.tip_tgt = None; self.jaw_deg = None
         self.follow_overlay = None   # set by server.py while following: {lm, tip, pointing, target, state}
         self.click = None          # (x, y, u, v) in full-res pixels
@@ -987,6 +988,19 @@ class Vision:
             if not ok: return None
             self.raw, self.raw_key = buf.tobytes(), key
         return self.raw
+
+    def full_jpg(self, q=92):
+        """The camera frame without any drawings, at the camera's own size: Appy reads the
+        whiteboard from it, where 640 wide blurs the writing. Cached per frame apart from
+        raw_jpg, so Appy polling both does not encode either twice."""
+        f = self.frame
+        if f is None: return None
+        key = (id(f), self.seq, q)
+        if self.full_key != key:
+            ok, buf = cv2.imencode(".jpg", f, [cv2.IMWRITE_JPEG_QUALITY, q])
+            if not ok: return None
+            self.full, self.full_key = buf.tobytes(), key
+        return self.full
 
     def _grid(self, d, P):
         for fixed_x in range(0, 401, 50):
