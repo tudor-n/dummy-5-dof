@@ -88,7 +88,7 @@
 **Interfaces:**
 - Consumes: `Behaviour.spot/away/report`, `"seq"`, `CALM_SIZE` (Task 1).
 - Produces:
-  - `Life.appy(intent: str, ctx: Ctx) -> Behaviour | None`, for `"appy_tease"` and `"appy_praise"`. It always feeds the mood (`MOOD_EFFECT` already has both). A reaction comes back only when `ctx.mode != "off"`, not `ctx.calm`, not in quiet hours, and at least `APPY_REACT_GAP_S = 60.0` s after the last Appy-directed reaction.
+  - `Life.appy(intent: str, ctx: Ctx) -> Behaviour | None`, for `"appy_tease"`, `"appy_praise"` and `"appy_about"`. It always feeds the mood (`MOOD_EFFECT` already has both). A reaction comes back only when `ctx.mode != "off"`, not `ctx.calm`, not in quiet hours, and at least `APPY_REACT_GAP_S = 60.0` s after the last Appy-directed reaction.
   - `Life.react(reaction, ctx, intent="tudor_asked", feed=True) -> Behaviour`. `feed=False` skips `mood.feed` (Task 5's ear dedupe). With `intent == "appy_own"` (and not calm, the cooldown passed, the mode not off), attitude by `mood.grudge_now()`:
     - grudge ≥ 0.6: refused. A `"seq"` with spot `"appy"` and `("shake",)` or `("mock",)`.
     - 0.3 ≤ grudge < 0.6: done, then a shake at Appy. A `"seq"` with the asked names plus `"shake"`, `tempo × 0.7`, and the trailing shake facing `"appy"` (ruling: the look comes after the asked gesture, so the `"seq"` carries `spot="appy"`, `look_last=True`).
@@ -104,6 +104,8 @@
   - `mock`: spot `"appy"`, `("mock",)`.
 
   Never the same one twice in a row. Praise: spot `"appy"`, `("perk",)`, `did="gave you a pleased little bounce"`.
+- `"appy_about"` (added 13 Dec, Tudor: he reacts to whatever Appy says about him, digs most of all): a line of Appy's about him that is neither a dig nor praise. No mood change. Reaction: spot `"appy"`, `("huh",)` (a head tilt at Appy), `did="tilted his head at you"`, `why="you were talking about him"`. The same mode / calm / quiet-hours rules apply. It has its own cooldown `APPY_ABOUT_GAP_S = 60.0` (`self._about_at`), and it never starts or blocks the tease cooldown: a dig right after a mention still gets its comeback (ruling: digs matter most, and a tilt isn't a comeback).
+- The first presence after a start (or after a stretch of `unknown`) is a baseline, not a change: no reaction unless it is an arrival (Task 1 review, minor finding).
 
 - [ ] **Step 1: Write the failing tests:**
   - `test_a_tease_raises_the_grudge_and_he_answers_at_appy`
@@ -116,6 +118,9 @@
   - `test_feed_false_moves_without_feeding`
   - `test_tease_variants_never_repeat_twice_in_a_row`
   - `test_a_tease_at_rest_in_quiet_hours_only_raises_the_grudge` (Review Focus 3)
+  - `test_appy_talking_about_him_gets_a_tilt_at_appy_and_no_mood_change`
+  - `test_a_mention_never_blocks_the_next_digs_comeback`
+  - `test_the_first_presence_after_a_start_is_a_baseline`
 - [ ] **Step 2:** Run. Expected: FAIL.
 - [ ] **Step 3:** Implement `Life.appy`, the `react` parameters, `mood_brief`, and `APPY_REACT_GAP_S`. Keep the cooldown clock on `Life` (`self._appy_at`).
 - [ ] **Step 4:** Run `test_life.py`. Expected: `N/N passed`.
@@ -181,7 +186,8 @@
   - **Context:** `life_ctx()` fills `place` (`APPY.presence()`, fresh within `appy_link.PRESENCE_STALE_S`, else `"unknown"`) and `calm` (`APPY.alive() and APPY.mode == "focus"`).
   - **Presence:** at boot, when `LIFE` exists, `sv.APPY_ON_PRESENCE = life_presence`, where `async def life_presence(body)` calls `LIFE.presence(body)`.
   - **Teases and praise:** at boot, `sv.APPY_ON_UNMATCHED = life_appy_said`. `async def life_appy_said(text, intent, m) -> (str, bool) | None`:
-    - for `appy_tease`/`appy_praise`: `LIFE.appy(intent, life_ctx())`, then `life_save()`. If a behaviour comes back and `life_gates()` is clear, start it as his own (`life_start`) and return `("<did>", True)`. Otherwise return `("noted (grudge now <g>)", True)`. Gates closed means no move, never queued.
+    - `APPY_TALK_INTENTS` becomes `("appy_tease", "appy_praise", "appy_about")`: a line about him is talk, never an order, even when it holds a command phrase ("he could pick up the pliers").
+    - for `appy_tease`/`appy_praise`/`appy_about`: `LIFE.appy(intent, life_ctx())`, then `life_save()`. If a behaviour comes back and `life_gates()` is clear, start it as his own (`life_start`) and return `("<did>", True)`. Otherwise return `("noted (grudge now <g>)", True)`. Gates closed means no move, never queued.
     - None for any other intent.
   - **Orders:** `voice_act` passes `ev.get("intent")` to `life_react(cmd, intent=...)`. A `"seq"` from `react` runs as `S.voice_task = asyncio.create_task(life_seq(b))` (not his own: it is an answer), so `appy_watch` reports its `Outcome`.
   - **Reports:** when a sequence carrying `b.report` ends, push `APPY.push("report", did=..., why=..., at="appy", mood=LIFE.mood_brief(), ok=<outcome ok>, interrupted=<not ok>)`, once per behaviour. If it was cut short, `did` becomes `"started to " + did + " but was stopped"`.
@@ -195,6 +201,7 @@
   - `test_appy_own_wave_with_a_high_grudge_is_refused_with_a_shake_and_reported`
   - `test_a_hand_during_a_mock_reports_interrupted` (Review Focus 5, report half)
   - `test_good_boy_heard_by_both_ears_moves_once_and_feeds_once` (Review Focus 4: the ear's forward feeds +0.25; Appy's relayed `tudor_asked` "good boy" within 3 s dances without a second +0.25)
+  - `test_appy_about_with_a_command_phrase_is_never_an_order` (POST `/appy/say` `{"text": "Dummy could pick up the pliers if he tried", "intent": "appy_about"}`: nothing moves and no pick starts)
   - `test_without_life_the_hooks_stay_none` (`LIFE = None` at boot leaves both hooks None; Appy's old answers are unchanged)
 - [ ] **Step 2:** Run `test_life_server.py` and `test_appy_link.py`. Expected: the new tests FAIL.
 - [ ] **Step 3:** Implement the glue. Thin: decisions stay in `life.py`.
