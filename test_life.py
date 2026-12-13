@@ -540,6 +540,24 @@ def test_the_first_presence_after_a_start_is_a_baseline():
     L = life(); L.presence({"place": "desk", "first_today": False, "away_s": 3600.0, "t": t[0]})
     assert L.step(_dz(place="desk")) is not None
 
+def test_told_to_rest_neither_a_place_nor_appy_gets_him_up_until_tudor_does():
+    """Tudor's explicit rest wins: at the rest pose, a place event, Appy's dig, praise or mention don't get him up
+    (the mood still hears Appy); his next touch, word or a mode change does."""
+    L = life(); _seen(L, "desk"); L.told_to_rest()
+    for _ in range(30): t[0] += 1; assert L.step(ctx(pose="rest")) is None
+    _seen(L, "workbench")
+    t[0] += 1; assert L.step(ctx(pose="rest")) is None                       # dropped, not kept for later
+    for intent in ("appy_tease", "appy_praise", "appy_about"):
+        t[0] += APPY_REACT_GAP_S; assert L.appy(intent, ctx(pose="rest")) is None, intent
+    assert L.mood.grudge_now() > 0 and L.resting("rest") and not L.resting("perch")
+    L.touch()                                                               # Tudor: he may get up again
+    assert not L.resting("rest") and L.appy("appy_tease", ctx(pose="rest")) is not None
+    L = life(); _seen(L, "desk"); L.told_to_rest(); L.step(ctx(pose="rest"))
+    L.step(ctx(mode="dozing", pose="rest")); _seen(L, "workbench")         # a mode change
+    assert L.step(ctx(mode="dozing", pose="rest")).spot == "bench"
+    L = life(); _seen(L, "desk"); L.told_to_rest(); _seen(L, "workbench")   # rest told, but up: a place reacts
+    assert L.step(ctx(pose="perch")).spot == "bench"
+
 # ------------------------------------------------------------------------------- runner
 
 def main():

@@ -1897,6 +1897,64 @@ def test_a_place_greeting_is_saved_so_a_restart_wont_greet_twice():
     _hooked(go, life_mode="dozing", idle_every=600.0)
 
 
+# --------------------------------------------------------------------------- the 13 Dec QA's fixes
+
+def test_appy_own_never_moves_him_while_follow_is_on():
+    """As with his own moves: follow on (Tudor drives him by hand), Appy's own order is refused, even with the
+    finger out of view for a moment (no hand seen)."""
+    async def go():
+        _appy_on(); clk = _Clock(); _alive(clk); S.speed = 120.0
+        sv.follow_tick = lambda now: None          # follow on, nothing to follow (no finger seen); TG._run restores it
+        S.follow = True; S.life_placed = True      # as follow_on() leaves it (at the perch)
+        sv.APPY.seen("focus")                      # focus: Appy's order would be played plainly
+        try:
+            r = await _appy(sv.appy_say, {"text": "Dummy, wave", "intent": "appy_own"})
+            moved = await _wait(lambda: _off(START[:5]) > 1.0, 1.0)
+        finally: S.follow = False
+        assert not r["ok"] and "follow is on" in r["result"] and not moved and _idle(), (r, moved)
+    _with_appy(go, life_mode="dozing", idle_every=600.0)
+
+
+def test_told_to_rest_appy_gets_him_up_for_nothing_until_tudor_speaks():
+    """Tudor's rest wins: down at rest after "Dummy, rest", Appy's own order is refused ("resting"), its dig only
+    reaches the mood, and a place event does nothing. Tudor's own word gets him up again."""
+    async def go():
+        _appy_on(); clk = _Clock(); _alive(clk); S.speed = 120.0; _spot("appy", 50.0); _spot("bench", 40.0)
+        rest = _rest()
+        S.cur, S.tgt = list(rest), list(rest)
+        S.life_placed = True; sv.LIFE.told_to_rest()               # what "Dummy, rest" leaves behind
+        assert sv.life_pose() == "rest"
+        r = await _appy(sv.appy_say, {"text": "Dummy, wave", "intent": "appy_own"})
+        assert not r["ok"] and "resting" in r["result"], r
+        r = await _appy(sv.appy_say, {"text": "he's such a golden retriever", "intent": "appy_tease"})
+        assert r["ok"] and r["result"].startswith("noted"), r
+        assert (await _appy(sv.appy_presence, {"place": "desk"}))["ok"]
+        assert (await _appy(sv.appy_presence, {"place": "workbench"}))["ok"]
+        await _pass(clk, 600.0)
+        assert _idle() and _off(rest) < 0.01 and not _reports(), (S.voice_task, S.cur, _reports())
+        r, ok = await sv.voice_act("slower", "slower", None, {}); assert ok, r     # Tudor speaks: he gets up again
+        assert await _wait(lambda: not _idle(), 2), S.life_why
+        sv.voice_cancel()
+    _hooked(go, life_mode="awake", idle_every=600.0)
+
+
+def test_with_life_crashed_appy_starts_no_move():
+    """Life crashed (no moves of his own): Appy's tease is only noted and its own order refused, nothing starts
+    (so nothing is cut 0.2 s later, and no "stopped partway" report)."""
+    async def go():
+        _appy_on(); clk = _Clock(); _alive(clk); S.speed = 120.0; _spot("appy", 50.0)
+        def boom(ctx): raise RuntimeError("test")
+        sv.LIFE.step = boom
+        assert await _wait(lambda: S.life_why == "life crashed", 2), S.life_why
+        r = await _appy(sv.appy_say, {"text": "he's such a golden retriever", "intent": "appy_tease"})
+        assert r["ok"] and r["result"].startswith("noted") and _idle(), r
+        r = await _appy(sv.appy_say, {"text": "Dummy, wave", "intent": "appy_own"})
+        assert not r["ok"] and "life crashed" in r["result"] and _idle(), r
+        await asyncio.sleep(0.5)
+        assert S.cur == START and not _reports(), (S.cur, _reports())
+    _hooked(go, life_mode="dozing", idle_every=600.0)
+
+
 # --------------------------------------------------------------------------- the chatty test mode
 
 def test_chatty_test_mode_changes_only_how_soon_he_moves():

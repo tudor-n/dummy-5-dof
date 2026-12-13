@@ -65,11 +65,13 @@ hours, Appy's focus or with life off: then an `appy_own` order plays plainly.
 
 Every move Appy causes (an `appy_own` answer, plain or with attitude; a tease, praise or about reaction) never
 starts with a hand in view or within 3 s of one, and a hand stops it. With life off, no camera, or a blind hand
-check, Appy's `appy_own` gesture orders are refused. They are refused too while he holds something ("holding
-something": a dance or a mock would open the gripper on it), while a pick waits for Tudor's yes ("waiting for
-yes": the question stays open), and when a person has put him somewhere off the perch ("he's been put somewhere
-by hand": that pose stays set). The same holds for the tease, praise and about reactions: the mood hears Appy, he
-doesn't move. An `appy_own` order is attention for his mood, never Tudor's praise, hello or thanks. Tudor's
+check, Appy's `appy_own` gesture orders are refused, and so they are while his life has crashed ("life
+crashed"). They are refused too with follow on ("follow is on": Tudor drives him by hand), while he holds
+something ("holding something": a dance or a mock would open the gripper on it), while a pick waits for Tudor's
+yes ("waiting for yes": the question stays open), when a person has put him somewhere off the perch ("he's been
+put somewhere by hand": that pose stays set), and down at rest after Tudor told him to rest ("resting: you told
+him to rest": Tudor's rest wins until Tudor next talks to him, touches the controls or changes the mode). The same
+holds for the tease, praise and about reactions: the mood hears Appy, he doesn't move. An `appy_own` order is attention for his mood, never Tudor's praise, hello or thanks. Tudor's
 relayed requests are unchanged. In dry run Appy's
 words still change his mood, but nothing moves and Appy gets `ok: false`. "Good boy" heard by both ears within
 3 s feeds his mood once and moves him once.

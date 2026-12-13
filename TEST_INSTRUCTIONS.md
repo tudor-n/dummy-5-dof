@@ -651,7 +651,12 @@ running (banter) and DUMMY's mode Awake. Turn on **Chatty test** only if you wan
 12. **Holding something.** After a pick (he holds the object), an `appy_own` "Dummy, dance" answers `ok: false`
     "holding something" and the gripper never opens; a tease changes only the mood. While a spoken pick waits
     for your yes, an `appy_own` order answers `ok: false` "waiting for yes" and the question stays open.
-13. **The Personality page.** Tudor's place shows as "Tudor: at the bench" (or "Tudor: unknown" with no Appy or
+    With **Follow finger** on, an `appy_own` "Dummy, wave" answers `ok: false` "follow is on", even while your
+    finger is out of view.
+13. **Told to rest.** In Awake, say "Dummy, rest pose". Down at rest: walk from the desk to the bench, have Appy
+    tease him, and send an `appy_own` "Dummy, wave". He stays down for all of them (the order answers `ok: false`
+    "resting: you told him to rest"; the grudge bar still moves). Say "Dummy, slower": he gets up again.
+14. **The Personality page.** Tudor's place shows as "Tudor: at the bench" (or "Tudor: unknown" with no Appy or
     no presence for 2 minutes). The spot row reads "Save:" before its buttons. The buttons do not overlap the
     Chatty test switch, the mood bars, the level meter or the note.
 

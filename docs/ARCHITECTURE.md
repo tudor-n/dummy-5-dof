@@ -510,7 +510,7 @@ that lasts. It has three modes (Voice tab > Personality, or `life_mode` in `voic
 |---|---|---|
 | Off | as before | nothing. Reactions to what you say are the plain gestures from the table above |
 | Dozing (the default) | on the desk at the rest pose, **engaged** (the joints resist a push), not limp | gets up when something happens, reacts, makes small idle moves while he's up, and after 2 minutes of nobody touching him yawns and folds back down to rest: from the perch, or from a pose he got to himself, never from one you put him in |
-| Awake | holds the perch pose in the air | gets up to the perch by himself, makes small idle moves now and then, never settles; told to rest, he stays down until you next talk to him, he reacts, or the mode changes |
+| Awake | holds the perch pose in the air | gets up to the perch by himself, makes small idle moves now and then, never settles; told to rest, he stays down until you next talk to him, he reacts, or the mode changes (nothing of Appy's or of a place gets him up meanwhile) |
 
 "Dummy, relax" still goes limp in every mode. Life never turns Live on and never wakes a relaxed
 arm joint. Mood changes how he does a thing (size, tempo, which variant, the pitch of his beeps),
@@ -530,7 +530,9 @@ through an injected `clock` and `wall`, and randomness through an injected `rand
   none), `idle_every`, `placed`: a person put the arm where it is, and `hand`: the closed gate is a hand in view.
 - Two latches keep him obedient. **Told to rest:** `Life.told_to_rest()` (the server calls it for
   the Rest pose button and "Dummy, rest pose", both `rest_seq()`) stops Awake getting up from rest
-  until the next `touch()`, `react()` or a mode change seen in `step()`. **Placed:** Dozing settles
+  until the next `touch()`, `react()` or a mode change seen in `step()`. Meanwhile, down at rest
+  (`Life.resting()`), a place event is dropped, Appy's dig, praise or mention only reaches the mood, and
+  Appy's own order is refused: Tudor's rest wins, at the cost of fewer reactions while he rests. **Placed:** Dozing settles
   only from the perch or from a pose life produced. The server's `S.life_placed` is set by anything
   that moves the arm for a person (a page message that hushes life, STOP, a spoken command with the
   `c` flag, follow) and cleared when life next changes his pose (a rise, settle or ease-back, or a
@@ -648,8 +650,9 @@ and in calm he makes no comebacks and shows no attitude: an `appy_own` order is 
 by both ears within 3 s (DUMMY's own and Appy's relay) feeds the mood and moves him once.
 **Every move Appy causes is hand-gated:** an `appy_own` answer (plain or with attitude) and a tease, praise or
 about reaction never start with a hand in view or within 3 s of one, and a hand stops them, as for his own moves.
-With life off, no camera or a blind hand check, Appy's own gesture orders are refused ("his own idea" needs the
-check), and so they are while he holds something (a dance or a mock would open the gripper on it), while a pick
+With life off or crashed, no camera or a blind hand check, Appy's own gesture orders are refused ("his own idea"
+needs the check; with life crashed a tease, praise or mention is only noted too), and so they are with follow on,
+down at rest after Tudor told him to rest (`Life.resting()`), while he holds something (a dance or a mock would open the gripper on it), while a pick
 waits for Tudor's yes (checked before that "no", so Appy's order never answers the question), and on a pose a person
 placed off the perch (`appy_own_gate`). A tease, praise or about reaction goes through `life_gates()` (holding and
 the yes question close it too) and `Life.appy()` gives none on a placed pose: the mood still hears it. An `appy_own`

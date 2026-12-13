@@ -2093,11 +2093,16 @@ def appy_own_gate(now):
     hands: as with his own moves, not with a hand in view, nor blind, nor in the hush after the controls; and only
     while life runs (life_tick is what stops it when a hand comes, so without it nothing would). Never while he
     holds something (a dance or a mock opens the gripper), while a pick waits for Tudor's yes (Appy's joke must
-    not answer it), or from a pose a person put him in (life_placed, off the perch: it stays set)."""
+    not answer it), from a pose a person put him in (life_placed, off the perch: it stays set), while follow is on
+    (Tudor drives him by hand), or down at rest after Tudor told him to rest (his rest wins)."""
     if LIFE is None or life_mode() == "off": return "life is off, so no hand check would stop it"
+    if S.life_why == "life crashed": return "life crashed, so no hand check would stop it"
+    if S.follow: return "follow is on"
     if S.held: return "holding something"
     if S.voice_ask: return "waiting for yes"
-    if S.life_placed and life_pose() == "other": return "he's been put somewhere by hand"
+    pose = life_pose()
+    if LIFE.resting(pose): return "resting: you told him to rest"
+    if S.life_placed and pose == "other": return "he's been put somewhere by hand"
     return life_near(now)
 
 def life_place():
@@ -2351,7 +2356,7 @@ async def life_appy_said(text, intent, m):
     """APPY_ON_UNMATCHED: Appy's dig, praise or line about him (never an order, whatever it says). Life decides the
     answer; it moves only as a move of his own, through life_gates(): with a gate closed it is dropped, not queued."""
     if LIFE is None or intent not in APPY_TALK_INTENTS: return None
-    why = life_gates(time.time())
+    why = "life crashed" if S.life_why == "life crashed" else life_gates(time.time())   # no move of his own then
     b = LIFE.appy(intent, life_ctx(why)); life_save()       # the mood hears it, dry run or not
     if HEAR is not None and HEAR.s["dry_run"]:               # Tudor testing the link: nothing moves, as for orders
         log(f'Appy ({intent}): "{text}" -> not done: dry run')

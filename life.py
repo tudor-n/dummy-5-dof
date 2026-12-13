@@ -262,6 +262,11 @@ class Life:
         reaction or mode change. Called after the command's own touch()."""
         self._rest_told = True
 
+    def resting(self, pose):
+        """Told to rest and down at rest: Tudor's rest wins, so nothing of Appy's or of a place gets him up (only
+        Tudor's next touch, word or a mode change). The cost: fewer reactions while he rests."""
+        return self._rest_told and pose == "rest"
+
     def _shaped(self, kind, names, ctx, why, size=1.0):
         known = all(n in gestures.GESTURES for n in names)   # turn_back, mock: the server jitters those itself
         return Behaviour(kind, tuple(names), gestures.vary(names, self.rng) if known else None,
@@ -372,8 +377,8 @@ class Life:
         about = intent == "appy_about"
         if not about:
             self.mood.feed(intent)
-        if self._appy_calm(ctx) or _placed_off_perch(ctx):      # placed by hand: the mood hears it, he stays put
-            return None
+        if self._appy_calm(ctx) or _placed_off_perch(ctx) or self.resting(ctx.pose):    # placed by hand or told to
+            return None                                         # rest: the mood hears it, he stays put
         now = self.clock()
         if about:
             if self._about_at is not None and now - self._about_at < APPY_ABOUT_GAP_S:
@@ -427,9 +432,9 @@ class Life:
             return None
         now = self.clock()
         if self._pending and (now - self._pending[1] > PLACE_WAIT_S or not (ctx.can_move or ctx.hand)
-                              or _placed_off_perch(ctx)):
+                              or _placed_off_perch(ctx) or self.resting(ctx.pose)):
             self._pending = None             # only a hand is waited out (PLACE_WAIT_S); any other closed gate (a limp
-                                             # arm too), or a pose a person placed, drops it
+                                             # arm too), a pose a person placed, or told to rest, drops it
         if ctx.pose == "limp":
             return None
         if self._pending and ctx.can_move:
