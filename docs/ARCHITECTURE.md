@@ -615,7 +615,9 @@ cleared, so "Dummy, undo" can't jump from the perch or the desk to a pose from b
 `corner`, `out`, `unknown`; older than 120 s is `unknown`, and the page shows it as "Tudor: at the bench"). Only
 a change of place, or an arrival (`first_today`, or a numeric `away_s`), makes `Life.presence()` keep an event:
 Appy's 60 s heartbeat with the same place reacts to nothing. `life_tick` turns the event into a "seq" when the gates
-allow it. It waits out only a hand in view (`Ctx.hand`), up to `PLACE_WAIT_S` = 10 s; any other closed gate
+allow it. It waits out only a hand in view (`Ctx.hand`), up to `PLACE_WAIT_S` = 10 s for the hand to go plus
+`HAND_HOLD_S` = 3.5 s (the hand gate stays shut 3 s after the hand has gone, so a hand leaving 9 s in still lets him
+greet); in dry run it is dropped (`Life.drop_place()`: nothing Appy causes moves him); any other closed gate
 (busy, holding something, the controls just used, blind...) drops it at once. A pose a person placed off the perch
 (`placed` and pose `other`) gets no place reaction at all: that pose stays set. A greeting saves `greeted` at once,
 so a restart the same day doesn't greet again. The first arrival of the day is a
@@ -635,7 +637,8 @@ perch with the markers in view (the `appy` spot above all). A look moves at `LOO
 gesture speed if slower) from the perch, 20 °/s (`REST_DESCENT_DPS`) from anywhere else, and is skipped if its
 path would come near the table (`look_clear`). A spot not saved, or one outside the joint limits, skips the look
 and he reacts from where he is. `turn_back` doesn't look first: it swings from the perch, away from the
-`appy` spot. After he faced a spot his next idle move is a "back" (the `back` behaviour): he eases to the perch.
+`appy` spot. After he faced a spot his next idle move is a "back" (the `back` behaviour): he eases to the perch,
+in Appy's focus and in quiet hours too (easing back isn't seeking attention, and Awake has no settle to do it).
 
 **Appy's intents.** `Life.appy(intent, ctx)` and `react(..., intent)` serve `POST /appy/say`'s `intent`.
 `tudor_asked` is Tudor's relayed request and unchanged. `appy_own` (Appy's own idea) is answered by the grudge:
@@ -647,7 +650,9 @@ a comeback. Any other intent is talk, never an order (`APPY_TALK_INTENTS`; a mis
 The mood hears teases and praise always, dry run or not; in dry run nothing moves and Appy gets `ok: false`.
 **The bicker brake:** one Appy-directed reaction per `APPY_REACT_GAP_S` = 60 s. In quiet hours, in Appy's focus
 and in calm he makes no comebacks and shows no attitude: an `appy_own` order is played plainly. "Good boy" heard
-by both ears within 3 s (DUMMY's own and Appy's relay) feeds the mood and moves him once.
+by both ears (DUMMY's own and Appy's relay, which comes after a model turn, or first) feeds the mood and moves him
+once: `life_feeds()` pairs each hearing with at most one of the other ear's within `FED_PAIR_S` = 30 s, so "good
+boy" said twice still counts twice.
 **Every move Appy causes is hand-gated:** an `appy_own` answer (plain or with attitude) and a tease, praise or
 about reaction never start with a hand in view or within 3 s of one, and a hand stops them, as for his own moves.
 With life off or crashed, no camera or a blind hand check, Appy's own gesture orders are refused ("his own idea"
@@ -663,7 +668,9 @@ requests are unchanged.
 reaction, and an `appy_own` answer with attitude; `at` is always `appy`) the server pushes a `report` event to
 Appy: `{did, why, at, mood, ok, interrupted}`, plus `refused: true` on a refusal that played out. Place reactions,
 idle moves and plain `appy_own` orders send none. A move cut short
-(a hand, STOP) reads "<did>, but was stopped partway" with `ok: false, interrupted: true`. See docs/APPY.md.
+(a hand, STOP) reads "<did>, but was stopped partway" with `ok: false, interrupted: true`. Exactly one report however
+it ends: a task cancelled before it first ran (a STOP in the same loop turn) never reaches `life_seq`, so the task's
+done-callback (`life_task`) sends it then (`Behaviour.reported` keeps it to one). See docs/APPY.md.
 
 **The mood is saved** in `life_state.json` (not in git) after each reaction, written
 atomically and reloaded at startup, so a restart keeps the score. Anything missing or bad in it

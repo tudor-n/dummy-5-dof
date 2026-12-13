@@ -206,23 +206,24 @@ def test_dozing_never_settles_a_pose_you_placed_but_does_from_the_perch():
 
 def test_left_facing_a_spot_his_next_move_takes_him_back_to_the_perch():
     """A seq leaves him facing its spot ("until the next behaviour or settling"): when his next move comes due
-    there, it is the way back to the perch. Never from a pose a person placed, never while calm or held still."""
+    there, it is the way back to the perch. Never from a pose a person placed, never while held still; in Appy's
+    focus and quiet hours too (easing back isn't seeking attention)."""
     def first(c, secs=400):
         for _ in range(secs):
             t[0] += 1; b = L.step(c)
             if b is not None: return b
     for mode in ("awake", "dozing"):
-        L = life(); L.touch()
-        b = first(ctx(mode=mode, pose="other", placed=False, idle_every=30.0))
-        assert b is not None and b.kind == "back", (mode, b)
+        for calm in ({}, dict(calm=True), dict(quiet=(10, 13))):              # (11:00 is in 10-13)
+            L = life(); L.touch()
+            b = first(ctx(mode=mode, pose="other", placed=False, idle_every=30.0, **calm))
+            assert b is not None and b.kind == "back", (mode, calm, b)
     L = life(); L.touch(); kinds = set()
     for _ in range(600):
         t[0] += 1; b = L.step(ctx(pose="other", placed=True, idle_every=30.0))
         if b is not None: kinds.add(b.kind)
     assert kinds == {"gesture"}, kinds                                          # placed there: idles from there
-    for still in (dict(calm=True), dict(can_move=False), dict(quiet=(10, 13))):  # (11:00 is in 10-13)
-        L = life(); L.touch()
-        assert first(ctx(pose="other", placed=False, idle_every=30.0, **still), 600) is None, still
+    L = life(); L.touch()
+    assert first(ctx(pose="other", placed=False, idle_every=30.0, can_move=False), 600) is None
     L = life(); L.touch()
     assert first(ctx(pose="perch", idle_every=30.0)).kind == "gesture"         # at the perch: an idle move
 
@@ -273,7 +274,7 @@ def test_chatty_settles_and_reacts_exactly_like_normal():
 
 # ------------------------------------------------------------------------------- place reactions (Part B)
 
-from life import PLACE_WAIT_S, CALM_SIZE
+from life import PLACE_WAIT_S, HAND_HOLD_S, CALM_SIZE
 
 def _arrive(L, place="doorway", first=True, away=40000.0):
     if not first and away is None and L._place is None:      # a plain move needs a baseline before it
@@ -348,7 +349,7 @@ def test_a_pending_greeting_waits_10s_for_the_hand_then_is_dropped():
     t[0] += 9; assert L.step(_dz(can_move=False, hand=True, place="doorway")) is None
     assert L.step(_dz(place="doorway")).kind == "seq"
     L = life(); _arrive(L)
-    t[0] += PLACE_WAIT_S + 1; assert L.step(_dz(can_move=False, hand=True, place="doorway")) is None
+    t[0] += PLACE_WAIT_S + HAND_HOLD_S + 1; assert L.step(_dz(can_move=False, hand=True, place="doorway")) is None
     assert L.step(_dz(place="doorway")) is None
 
 def test_a_pending_greeting_waits_only_for_a_hand_any_other_closed_gate_drops_it():
@@ -557,6 +558,27 @@ def test_told_to_rest_neither_a_place_nor_appy_gets_him_up_until_tudor_does():
     assert L.step(ctx(mode="dozing", pose="rest")).spot == "bench"
     L = life(); _seen(L, "desk"); L.told_to_rest(); _seen(L, "workbench")   # rest told, but up: a place reacts
     assert L.step(ctx(pose="perch")).spot == "bench"
+
+def test_in_focus_or_quiet_hours_he_still_comes_back_from_a_spot():
+    """Easing back to the perch after a place look isn't attention-seeking: Appy's focus and quiet hours don't keep
+    him facing the spot (Awake has no settle to bring him back)."""
+    for calm, hour in ((True, 11), (False, 2)):
+        L = life(hour); _seen(L, "desk"); _seen(L, "workbench")
+        b = L.step(ctx(calm=calm)); assert b.kind == "seq" and b.spot == "bench", b
+        got = None
+        for _ in range(600):
+            t[0] += 1; got = L.step(ctx(pose="other", calm=calm))
+            if got: break
+        assert got is not None and got.kind == "back", (calm, hour, got)
+        t[0] += 1000; assert L.step(ctx(calm=calm)) is None                # back on the perch: calm again
+        assert L.step(ctx(pose="other", placed=True, calm=calm)) is None    # a pose a person placed stays
+
+def test_a_pending_greeting_outlasts_the_servers_hand_hold():
+    """The hand gate stays shut HAND_CLEAR_S (3 s) after the hand has gone: a hand that leaves just inside the 10 s
+    wait still lets him greet."""
+    L = life(); _arrive(L)
+    for _ in range(12): t[0] += 1; assert L.step(_dz(can_move=False, hand=True, place="doorway")) is None   # left at 9 s
+    assert L.step(_dz(place="doorway")).kind == "seq"
 
 # ------------------------------------------------------------------------------- runner
 

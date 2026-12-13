@@ -614,7 +614,8 @@ running (banter) and DUMMY's mode Awake. Turn on **Chatty test** only if you wan
    lively), stand in the corner (a glance), leave (a sad droop, only when he likes you). Standing still for
    minutes must not repeat anything (Appy's heartbeat). Before each move he looks toward the spot at 60 °/s from
    the perch; with a spot unsaved he reacts from the perch. Afterwards his next idle move eases him back to the
-   perch. A place event that comes with a hand in view waits up to 10 s for the hand to go, then is dropped;
+   perch. A place event that comes with a hand in view waits up to 10 s for the hand to go, then is dropped (a
+   hand leaving at 9 s still gets its greeting, about 3 s later, once the hand check lets him move);
    with any other reason to keep still (holding something, the controls just used, busy) it is dropped at once.
 4. **Hand during a look.** During a look or a mock, put a hand in view: he stops where he is, Appy gets a
    `report` with `ok: false`, `interrupted: true`, "..., but was stopped partway", and he eases back to the perch
@@ -635,13 +636,15 @@ running (banter) and DUMMY's mode Awake. Turn on **Chatty test** only if you wan
    plays plainly. Place reactions (the first arrival of the day, a return after 30 minutes or more away, desk,
    corner, out) are 60 % size in both. At the workbench the two
    differ: in quiet hours he still perks or dances, at 60 %; in Appy's focus he only looks toward the bench
-   and makes no gesture (that is not a bug). Appy's plain talk about him (`appy_about`) gives a head tilt
+   and makes no gesture (that is not a bug). Either way, at his next idle move's time (about `idle_every`) he
+   eases back from the spot to the perch. Appy's plain talk about him (`appy_about`) gives a head tilt
    at most once a minute, outside calm only.
 8. **The brake and dry run.** Tease twice within a minute: one comeback. Turn voice **Dry run** on: Appy's words
-   change the mood bars but nothing moves, and Appy's orders answer `ok: false`. With life off, or the camera
+   change the mood bars but nothing moves, and Appy's orders answer `ok: false`. Walk from the desk to the bench:
+   no place reaction either (the page still shows where you are). With life off, or the camera
    off, `appy_own` orders are refused; "Dummy, wave" from Tudor still waves.
-9. **One good boy.** Say "good boy" in banter so both ears hear it (DUMMY's own and Appy's relay) within 3 s: one
-   dance, and the happy bar rises once.
+9. **One good boy.** Say "good boy" in banter so both ears hear it (DUMMY's own and Appy's relay, which can come
+   many seconds later): one dance, and the happy bar rises once. Say it twice, a few seconds apart: it rises twice.
 10. **The report line Appy says.** Appy says a short line from each `report` (`did`, `why`): "He turned his back
     on you because you teased him." A cut-short move reads "..., but was stopped partway".
 11. **A pose a person placed stays set.** Jog him somewhere off the perch with the page (or say "Dummy, left"),

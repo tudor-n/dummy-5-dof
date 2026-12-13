@@ -46,7 +46,8 @@ and `report`:
 `report {did, why, at, mood, ok, interrupted, refused?}` is what DUMMY did at Appy: his answer to a tease, praise
 or mention (`appy_tease`, `appy_praise`, `appy_about`), and an `appy_own` order answered with attitude (a tilt
 first, a shake after, or a refusal). A plain `appy_own` order (Appy's focus, quiet hours, inside the 60 s brake)
-has only its `done`; his own idle moves and his reactions to where Tudor is send no report. `did`: what he did,
+has only its `done`; his own idle moves and his reactions to where Tudor is send no report. Each answer sends
+exactly one report however it ends, even one stopped before it began. `did`: what he did,
 past tense ("turned his back on you", "mocked you"); `why`: what set it off ("you teased him"); `at`: always
 `"appy"` (the spot he faced); `mood`: his mood in brief (score, energy, grudge); `ok`; `interrupted`; and
 `refused: true` when he refused an order and played that out.
@@ -73,8 +74,10 @@ put somewhere by hand": that pose stays set), and down at rest after Tudor told 
 him to rest": Tudor's rest wins until Tudor next talks to him, touches the controls or changes the mode). The same
 holds for the tease, praise and about reactions: the mood hears Appy, he doesn't move. An `appy_own` order is attention for his mood, never Tudor's praise, hello or thanks. Tudor's
 relayed requests are unchanged. In dry run Appy's
-words still change his mood, but nothing moves and Appy gets `ok: false`. "Good boy" heard by both ears within
-3 s feeds his mood once and moves him once.
+words still change his mood, but nothing moves and Appy gets `ok: false`; where Tudor is moves nothing either (no
+place reactions). "Good boy" heard by both ears (DUMMY's own, passed to Appy in banter, and Appy's relay of it,
+which may come up to 30 s later after a model turn, or first) feeds his mood once and moves him once; said twice,
+it counts twice.
 
 **The matching Appy-side change** is draft PR #76: Appy sends every dig and every bit of praise (`appy_tease`,
 `appy_praise`) and `appy_about` for plain talk about him, including the "he" lines on Tudor's turns about Dummy.

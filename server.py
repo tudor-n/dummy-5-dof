@@ -333,7 +333,7 @@ class S:
     life_resume = False   # a hand stopped him mid-move: ease back to the perch once it has gone
     life_placed = False   # a person put the arm where it is (manual or spoken move): Dozing won't settle from there
     rise_task = None      # a spoken reaction getting up off the desk first (life_rise_and): voice_cancel() holds it
-    life_fed = {}         # cmd -> when DUMMY's ear fed the mood with it and passed it to Appy (Appy's relay of it doesn't again)
+    life_fed = {}         # ("ear" or "relay", cmd) -> when that ear's hearings of cmd fed the mood, not yet paired (life_feeds)
     manual_at = 0.0       # the last page message that took the arm over (follow_breaks): life hushes after it
     hand_at = 0.0         # the last time the hand check saw a hand
     gesture_last = ""     # what the last gesture did, for the Personality page
@@ -1957,9 +1957,9 @@ async def voice_event(ev):
     if appy_link.ear_decision(ev, APPY.mode, APPY.routing()) == "forward":
         # Appy routes what is said in the lab (banter), or it wasn't for DUMMY (focus): Appy decides
         APPY.push("heard", text=ev.get("text", ""), heard_id=ev.get("id"), source=ev.get("source", "vad"))
-        if LIFE is not None and ev.get("kind") == "command" and ev.get("cmd") in life.FEEDS:
-            # "good boy" said in the lab lifts his mood whether or not Appy relays it (life_react won't feed it twice)
-            LIFE.mood.feed(life.FEEDS[ev["cmd"]]); life_save(); S.life_fed[ev["cmd"]] = time.time()
+        if LIFE is not None and ev.get("kind") == "command" and ev.get("cmd") in life.FEEDS and life_feeds(ev["cmd"], "ear"):
+            # "good boy" said in the lab lifts his mood whether or not Appy relays it (once: life_feeds)
+            LIFE.mood.feed(life.FEEDS[ev["cmd"]]); life_save()
         ev["result"], ev["ok"] = "passed to Appy", True
         log(f'Voice: "{ev.get("text", "")}" -> passed to Appy')
         VOICEQ.append(ev); await broadcast({"type": "voice_heard", "ev": ev}); return
@@ -2151,7 +2151,14 @@ def life_halt(msg):
 def life_start(b):
     if b.kind != "gesture":     # a pose change of his own (his gestures end where they began)
         S.life_placed = False; S.voice_undo.clear()     # "undo" must not jump back to a pose from before it
-    S.voice_task = S.life_task = asyncio.create_task(life_run(b)); S.life_move = True
+    S.voice_task = S.life_task = life_task(life_run(b), b); S.life_move = True
+
+def life_task(coro, b):
+    """b's task. One with a report for Appy reports once however it ends (R3): life_seq sends it, but a task
+    cancelled before it first ran (a STOP in the same loop turn) never gets there, so its done-callback does."""
+    t = asyncio.create_task(coro)
+    if b.report: t.add_done_callback(lambda _: life_report(b, False))     # (a no-op once life_seq has reported)
+    return t
 
 async def life_run(b):
     """One move of his own, as S.voice_task. A gesture is handed to voice_gesture (its checks, its plan);
@@ -2187,9 +2194,10 @@ async def life_run(b):
 
 def life_report(b, ok):
     """Tell Appy how a behaviour aimed at it went (b.report, from life.py): one "report" event, when it has ended.
-    Cut short (a hand, STOP, anything that cancelled it), it says so."""
+    Cut short (a hand, STOP, anything that cancelled it), it says so. Only the first call for b sends it."""
     r = b.report
-    if not r: return
+    if not r or b.reported: return
+    b.reported = True
     did = r.get("did", "") if ok else f"{r.get('did', '')}, but was stopped partway"
     APPY.push("report", did=did, why=r.get("why", ""), at=r.get("at", "appy"),
               mood=LIFE.mood_brief() if LIFE is not None else None, ok=bool(ok), interrupted=not ok,
@@ -2295,6 +2303,8 @@ def life_tick(now):
     if S.life_resume and not why:
         S.life_resume = False
         if life_pose() == "other": return life_start(life.Behaviour("back", why="the hand has gone"))
+    if HEAR is not None and HEAR.s["dry_run"]:
+        LIFE.drop_place()           # dry run: nothing Appy causes moves him, no place reaction either (idle moves go on)
     greeted = LIFE.mood.greeted
     b = LIFE.step(life_ctx(why))
     if LIFE.mood.greeted != greeted: life_save()       # a place greeting: a restart the same day won't greet again
@@ -2316,15 +2326,26 @@ def life_save():
     try: tmp.write_text(json.dumps(LIFE.mood.dump())); os.replace(tmp, LIFE_PATH)
     except (OSError, ValueError) as e: log(f"Life: could not save the mood: {e}", "err")
 
+FED_PAIR_S = 30.0       # Appy's relay of what DUMMY's ear heard comes after a model turn (or before the ear)
+
+def life_feeds(cmd, by):
+    """Whether this hearing of cmd feeds the mood: by "ear" (DUMMY's own, passed to Appy in banter) or "relay" (Appy's
+    tudor_asked). One "good boy" heard by both counts once, in either order: a hearing that feeds leaves a stamp,
+    and the other's hearing within FED_PAIR_S uses one up and feeds nothing. Paired one to one, so the hearings
+    count, not the window: "good boy" said twice and heard by both ears is two lifts, however close together."""
+    now = time.time(); other = "relay" if by == "ear" else "ear"
+    for k in ((by, cmd), (other, cmd)):
+        S.life_fed[k] = [t for t in S.life_fed.get(k, ()) if now - t <= FED_PAIR_S]
+    if S.life_fed[(other, cmd)]:
+        S.life_fed[(other, cmd)].pop(0); return False
+    S.life_fed[(by, cmd)].append(now); return True
+
 async def life_react(reaction, intent=None):
     """A spoken reaction through Life: it feeds the mood and picks the variant, size and tempo. Down at
     the rest pose, or low over it where a STOP left a rise or settle (life on), he gets up first. intent: Appy's,
-    when Appy sent it (None: his own ear). Appy relaying what DUMMY's ear already fed the mood with (in banter,
-    within DEDUPE_S) doesn't feed it again; Appy's own order may come back as a "seq" with attitude."""
-    feed = True
-    if intent == "tudor_asked":
-        t = S.life_fed.pop(reaction, None)
-        feed = t is None or time.time() - t > appy_link.DEDUPE_S
+    when Appy sent it (None: his own ear). Appy relaying what DUMMY's ear already fed the mood with (in banter)
+    doesn't feed it again (life_feeds); Appy's own order may come back as a "seq" with attitude."""
+    feed = life_feeds(reaction, "relay") if intent == "tudor_asked" and reaction in life.FEEDS else True
     b = LIFE.react(reaction, life_ctx(), intent=intent or "tudor_asked", feed=feed); life_save()
     S.life_placed = False               # spoken to: Dozing may settle again later, wherever he is
     if b.kind == "seq": return life_answer(b)
@@ -2344,7 +2365,7 @@ def life_answer(b):
     if not mine and max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) > 1.0: return no("didn't answer: the arm is still moving")
     voice_cancel()                      # (his own move is held where it is)
     S.voice_undo.clear()                # "undo" must not jump back to a pose from before the look
-    S.voice_task = asyncio.create_task(life_seq(b))
+    S.voice_task = life_task(life_seq(b), b)
     S.gesture_last = "answering Appy"
     return S.gesture_last, True
 

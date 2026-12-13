@@ -191,7 +191,9 @@ OFF_GESTURE = {"yes": "nod", "no": "shake", "praise": "dance", "dance": "dance",
                "thanks": "bow", "scold": "sad", "huh": "huh", "wake": "nod"}
 OFF_TRICKS = ("nod", "shake", "wave", "bow", "dance")
 HIGH, LOW = 0.3, -0.3
-PLACE_WAIT_S = 10.0              # a place reaction waits this long for the hand to be free, then is dropped
+PLACE_WAIT_S = 10.0              # a place reaction waits this long for the hand to be free, then is dropped...
+HAND_HOLD_S = 3.5                # ...plus this: the server's hand gate stays shut 3 s after the hand has gone
+                                 # (server.HAND_CLEAR_S), so a hand leaving at 9 s still lets him greet
 LONG_AWAY_S = 1800.0             # back after this long away: wave and bounce toward where he is now
 CALM_SIZE = 0.6                  # place reactions in quiet hours or Appy's focus are this much smaller
 SPOTS = {"desk": "desk", "workbench": "bench"}
@@ -214,6 +216,7 @@ class Behaviour:
     away: bool = False           # face away from spot
     report: dict = None          # what the server tells Appy about it
     look_last: bool = False      # a "seq" with spot: play the names first, then turn to the spot (Appy's shake)
+    reported: bool = False       # the server has sent its report (once, however it ends)
 
 
 @dataclass
@@ -280,6 +283,10 @@ class Life:
         self._place = place
         if arrived or changed:
             self._pending = (dict(body, place=place), self.clock())
+
+    def drop_place(self):
+        """Forget a place event still waiting (dry run: nothing Appy causes moves him). Where Tudor is stays known."""
+        self._pending = None
 
     def _place_behaviour(self, ev, ctx):
         place, m = ev["place"], self.mood
@@ -431,7 +438,7 @@ class Life:
             self._pending = None
             return None
         now = self.clock()
-        if self._pending and (now - self._pending[1] > PLACE_WAIT_S or not (ctx.can_move or ctx.hand)
+        if self._pending and (now - self._pending[1] > PLACE_WAIT_S + HAND_HOLD_S or not (ctx.can_move or ctx.hand)
                               or _placed_off_perch(ctx) or self.resting(ctx.pose)):
             self._pending = None             # only a hand is waited out (PLACE_WAIT_S); any other closed gate (a limp
                                              # arm too), a pose a person placed, or told to rest, drops it
@@ -459,7 +466,10 @@ class Life:
         if ctx.mode == "dozing" and ctx.place == "out" and ctx.pose == "perch":
             self._bump()                     # Tudor went out: settle at once
             return self._shaped("settle", ("yawn",), ctx, "Tudor is out")
-        if in_quiet(self.mood.wall().hour, ctx.quiet) or ctx.calm:
+        # left facing a spot (a seq stays there "until the next behaviour"): the next move is the way back. That
+        # isn't seeking attention, so it comes in Appy's focus and in quiet hours too (Awake has no settle)
+        away = ctx.pose == "other" and not ctx.placed
+        if (in_quiet(self.mood.wall().hour, ctx.quiet) or ctx.calm) and not away:
             self._next_idle = None
             return None
         if self._next_idle is None:
@@ -467,8 +477,7 @@ class Life:
         if now < self._next_idle:
             return None
         self._next_idle = now + self._idle_gap(ctx)
-        if ctx.pose == "other" and not ctx.placed:
-            # left facing a spot (a seq stays there "until the next behaviour"): this next move is the way back
+        if away:
             return Behaviour("back", why="back to the perch")
         return self._shaped("gesture", self._idle_names(ctx), ctx, "idle", 0.8)
 
