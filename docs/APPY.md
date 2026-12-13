@@ -41,7 +41,33 @@ A job that a STOP or Live going off cut short is reported `ok: false` ("stopped 
 settings) `/appy/say` answers `ok: false`: nothing was done.
 
 Events: `done {id, cmd, ok, result, held}`, `live {on}`, `heard {text, heard_id, source}`, `stopped {by}`,
-and `report` (DUMMY's personality, coming in `life.py`).
+and `report`:
+
+`report {did, why, at, mood, ok, interrupted, refused?}` is what DUMMY did of his own accord or because of Appy
+(a reaction to where Tudor is, an idle move, an answer to an intent). `did`: what he did, past tense ("waved",
+"mocked you"); `why`: what set it off; `at`: the spot he faced ("appy", "desk", ...); `mood`: his mood in brief
+(score, energy, grudge); `ok`; `interrupted`; and `refused: true` when he refused an order and played that out.
+A move cut short (a hand, STOP, Live off) reads "<did>, but was stopped partway" with `ok: false` and
+`interrupted: true`. A refused `appy_own` job's `done` event is `ok: false` with "refused: <did>", and its report
+also says it (`refused: true`), so Appy needn't parse words.
+
+### Intents and DUMMY's personality
+
+`POST /appy/say` `intent`: `tudor_asked` (default; Tudor's request relayed, always done plainly, however he
+feels), `appy_own` (Appy's own idea: a gesture only), `appy_tease` and `appy_praise` (Appy's words about him, never
+orders), `appy_about` (plain talk about him: a head tilt at Appy, with its own 60 s gap that never blocks a
+comeback). **Any other intent is talk**, never an order. The mood hears teases and praise; he answers with attitude
+by his grudge (see docs/ARCHITECTURE.md > Life), but at most once per 60 s (the bicker brake), never in quiet
+hours, Appy's focus or with life off: then an `appy_own` order plays plainly.
+
+Every move Appy causes (an `appy_own` answer, plain or with attitude; a tease, praise or about reaction) never
+starts with a hand in view or within 3 s of one, and a hand stops it. With life off, no camera, or a blind hand
+check, Appy's `appy_own` gesture orders are refused. Tudor's relayed requests are unchanged. In dry run Appy's
+words still change his mood, but nothing moves and Appy gets `ok: false`. "Good boy" heard by both ears within
+3 s feeds his mood once and moves him once.
+
+**The matching Appy-side change** is draft PR #76: Appy sends every dig and every bit of praise (`appy_tease`,
+`appy_praise`) and `appy_about` for plain talk about him, including the "he" lines on Tudor's turns about Dummy.
 
 ## DUMMY's own ear while Appy is there
 

@@ -609,6 +609,47 @@ cancellable task (`life_rise_and`), and only if the reaction would fit at the pe
 pose changes this way (a rise, settle or ease-back, or a spoken reaction's rise), `S.voice_undo` is
 cleared, so "Dummy, undo" can't jump from the perch or the desk to a pose from before it.
 
+**Places (Part B).** Appy says where Tudor is (`POST /appy/presence`: `desk`, `workbench`, `doorway`,
+`corner`, `out`, `unknown`; older than 120 s is `unknown`, and the page shows it as "Tudor: at the bench"). Only
+a change of place, or an arrival (`first_today`, or a numeric `away_s`), makes `Life.presence()` keep an event:
+Appy's 60 s heartbeat with the same place reacts to nothing. `life_tick` turns the event into a "seq" when the gates
+allow it (it waits up to `PLACE_WAIT_S` = 10 s for a free hand, then is dropped). The first arrival of the day is a
+wave and a perk (and a nod when he's in a good mood) from the door spot; back after 30 minutes or more away, the
+same toward where Tudor is now; at the desk a small wave, at the bench a perk (a dance when his energy is high),
+at the corner a glance, going out a sad droop (only with a positive score). A corner or "out" while he is at rest
+gives nothing (a droop needs him up). Quiet hours and Appy's focus keep these, at `CALM_SIZE` = 0.6 of their size.
+
+**Spots.** A spot is a direction he looks toward: a base angle and a pitch, saved in `config.json` under `spots`
+(`desk`, `appy`, `bench`, `door`). The Personality page's buttons send `setspot` (tap) and `clearspot` (hold 0.7 s);
+the page status `vs["life"]` carries `place` and `spots` (the names saved). `setspot` is refused while a joint is
+relaxed, with no camera, and when the camera can't see his markers at that pose: facing a spot where he can't
+see his markers would trip the "camera lost the markers" stop and he'd hold there, so save each spot from the
+perch with the markers in view (the `appy` spot above all). A look moves at `LOOK_DPS` = 60 °/s at most (or the
+gesture speed if slower) from the perch, 20 °/s (`REST_DESCENT_DPS`) from anywhere else, and is skipped if its
+path would come near the table (`look_clear`). A spot not saved, or one outside the joint limits, skips the look
+and he reacts from where he is. `turn_back` doesn't look first: it swings from the perch, away from the
+`appy` spot. After he faced a spot his next idle move is a "back" (the `back` behaviour): he eases to the perch.
+
+**Appy's intents.** `Life.appy(intent, ctx)` and `react(..., intent)` serve `POST /appy/say`'s `intent`.
+`tudor_asked` is Tudor's relayed request and unchanged. `appy_own` (Appy's own idea) is answered by the grudge:
+below 0.3 a head tilt at Appy and then the gesture, from 0.3 a slower gesture and then a shake of the head, from 0.6
+a refusal (a shake or a mock) that ends Appy's job `ok: false` ("refused: <did>"). `appy_tease` is answered with a
+turn_back, a shake or a mock (the grudge weights turn_back and mock), `appy_praise` with a pleased bounce, and
+`appy_about` (plain talk about him) with a head tilt at Appy, which has its own `APPY_ABOUT_GAP_S` gap and never blocks
+a comeback. Any other intent is talk, never an order (`APPY_TALK_INTENTS`; a misspelt one is ignored, fail-closed).
+The mood hears teases and praise always, dry run or not; in dry run nothing moves and Appy gets `ok: false`.
+**The bicker brake:** one Appy-directed reaction per `APPY_REACT_GAP_S` = 60 s. In quiet hours, in Appy's focus
+and in calm he makes no comebacks and shows no attitude: an `appy_own` order is played plainly. "Good boy" heard
+by both ears within 3 s (DUMMY's own and Appy's relay) feeds the mood and moves him once.
+**Every move Appy causes is hand-gated:** an `appy_own` answer (plain or with attitude) and a tease, praise or
+about reaction never start with a hand in view or within 3 s of one, and a hand stops them, as for his own moves.
+With life off, no camera or a blind hand check, Appy's own gesture orders are refused ("his own idea" needs the
+check); Tudor's relayed requests are unchanged.
+
+**Reports.** At the end of every sequence of his (`life_seq`, in one place) the server pushes a `report` event to
+Appy: `{did, why, at, mood, ok, interrupted}`, plus `refused: true` on a refusal that played out. A move cut short
+(a hand, STOP) reads "<did>, but was stopped partway" with `ok: false, interrupted: true`. See docs/APPY.md.
+
 **The mood is saved** in `life_state.json` (not in git) after each reaction, written
 atomically and reloaded at startup, so a restart keeps the score. Anything missing or bad in it
 falls back to a default. If `life.py` can't load, `LIFE` is `None` and the personality works as
@@ -618,8 +659,9 @@ before.
 `idle_every` (30 to 600 s), `quiet_from` and `quiet_to` (hours 0 to 23), `chatty` (true or false, off by default). A hand-edited value
 that isn't a number in range is read as its default (`life_setting()`), and without hearing
 (`HEAR` is `None`) life is off. The page also shows his mood bars
-(happy, energy, needs attention), the last events and, in plain words, why he's still right now or
-when his next move is due.
+(happy, energy, needs attention), the last events, in plain words why he's still right now or
+when his next move is due, where Tudor is (`vs["life"]["place"]`), and the Perch / Desk / Appy / Bench / Door buttons (a
+saved spot's button is lit; `vs["life"]["spots"]` lists them).
 
 `test_life.py` checks `life.py` on its own (decay, persistence, variants, the settle timer, nothing
 unprompted when the server says no). `test_life_server.py` runs the server's side against the real

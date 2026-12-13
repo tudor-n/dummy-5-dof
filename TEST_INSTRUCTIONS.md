@@ -590,6 +590,52 @@ a hand in view stops him, touching the controls hushes him for 30 s, the camera 
 him still, and quiet hours still win over chatty. Turn it off when you're done (it is saved in
 voice.json and stays on across restarts).
 
+### 8h. Places, spots, and Appy (branch `feat/dummy-life-bc`)
+
+Offline first: `test_life.py`, `test_gestures.py`, `test_life_server.py` and `test_appy_link.py` each end in
+`N/N passed`. For the bench you need the camera on, a page open, Live on, the arm engaged on the perch, Appy
+running (banter) and DUMMY's mode Awake. Turn on **Chatty test** only if you want idle moves meanwhile.
+
+1. **Save the spots, from the perch.** Voice > Personality shows Perch / Desk / Appy / Bench / Door. For each spot
+   in turn: put him on the perch, jog only the base (and pitch) to face the direction, keep his markers in the
+   camera's view, tap its button. The button lights and the log says `Spot "<name>" saved here`. If the log says
+   `Spot "<name>" not saved: the camera can't see his markers here`, it was refused: move less far, or turn the
+   camera. With the camera off (or a joint relaxed) every save is refused: that's by design. Hold a lit button
+   for a second: `Spot "<name>" cleared`, button off.
+2. **The appy spot keeps the markers in view.** Say "Dummy, wave" from Appy (`appy_own`) a few times and watch
+   him face the Appy spot: the page must never say `the camera lost the markers`, and he must come back to the
+   perch afterwards. If it does say it, the spot's markers are out of view: clear it and save it again with the
+   markers visible. (A spot he can't see his markers at makes him hold there until the camera sees them.)
+3. **Places.** With Appy's camera on, walk: arrive at the door (first time that day: he looks at the door and
+   waves and perks; later, after 30 minutes away, the same), sit at the desk (small wave), stand at the workbench
+   (a perk, or a dance when he's lively), stand in the corner (a glance), leave (a sad droop, only when he likes
+   you). Standing still for minutes must not repeat anything (Appy's heartbeat). Before each move he looks toward
+   the spot at 60 °/s from the perch; with a spot unsaved he reacts from the perch. Afterwards his next idle move
+   eases him back to the perch.
+4. **Hand during a look.** During a look or a mock, put a hand in view: he stops where he is, Appy gets a
+   `report` with `ok: false`, `interrupted: true`, "..., but was stopped partway", and he eases back to the perch
+   about 3 s after the hand has gone. Nothing of Appy's starts with a hand in view.
+5. **Tease and praise.** At a low grudge (praise him a few times), have Appy tease him: he shakes his head or
+   mocks at the Appy spot. Praise from Appy: a small pleased bounce. Scold him (several "bad boy") to raise the
+   grudge, then tease again: he turns his back (turn_back, with no look first), or mocks. One reaction per
+   minute at most: a second tease within 60 s changes his mood but nothing else.
+6. **An Appy order at low and high grudge.** Low: `appy_own` "wave": a head tilt at Appy, then the wave. Middle
+   grudge: the wave, slower, then a shake at Appy. High grudge: a refusal (shake or mock); Appy's `done` is
+   `ok: false`, "refused: ...", and the report has `refused: true`. A relayed Tudor request ("Dummy, wave")
+   is always plain.
+7. **Calm.** Set Appy to focus, or set quiet hours to include now: no comebacks, no attitude; an `appy_own` order
+   plays plainly; place reactions are smaller (60 %). Appy's plain talk about him (`appy_about`) gives a head tilt
+   at most once a minute, outside calm only.
+8. **The brake and dry run.** Tease twice within a minute: one comeback. Turn voice **Dry run** on: Appy's words
+   change the mood bars but nothing moves, and Appy's orders answer `ok: false`. With life off, or the camera
+   off, `appy_own` orders are refused; "Dummy, wave" from Tudor still waves.
+9. **One good boy.** Say "good boy" in banter so both ears hear it (DUMMY's own and Appy's relay) within 3 s: one
+   dance, and the happy bar rises once.
+10. **The report line Appy says.** Appy says a short line from each `report` (`did`, `why`): "He turned his back
+    on you because you teased him." A cut-short move reads "..., but was stopped partway".
+11. **The Personality page.** Tudor's place shows as "Tudor: at the bench" (or "Tudor: unknown" with no Appy or
+    no presence for 2 minutes). The buttons do not overlap the Chatty test switch, the mood bars or the note.
+
 ---
 
 

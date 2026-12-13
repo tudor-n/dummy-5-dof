@@ -158,6 +158,20 @@ def test_voice_status_carries_life():
     _run(go)
 
 
+def test_voice_status_carries_place_and_spots():
+    async def go():
+        sv.LIFE = _life()
+        S.cfg["spots"] = {"desk": {"base": 10.0, "pitch": 0.0}, "appy": {"base": -30.0, "pitch": 5.0}}
+        L = sv.voice_status()["life"]
+        assert L["place"] == "unknown", L                      # Appy has said nothing
+        assert sorted(L["spots"]) == ["appy", "desk"], L
+        sv.APPY.set_presence({"place": "workbench", "first_today": False, "away_s": None})
+        assert sv.voice_status()["life"]["place"] == "workbench"
+        S.cfg["spots"] = None
+        assert sv.voice_status()["life"]["spots"] == []        # a config with no spots says so
+    _run(go)
+
+
 def test_voice_status_life_is_none_without_life():
     async def go():
         sv.LIFE = None

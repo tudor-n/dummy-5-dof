@@ -1595,6 +1595,8 @@ def voice_status():
     if LIFE is not None:        # his mood, for the Personality page; why = what keeps him still ('' = he may move)
         try:
             vs["life"] = LIFE.snapshot(life_ctx(S.life_why)); vs["life"]["events"] = vs["life"]["events"][:5]; vs["life"]["why"] = S.life_why
+            sp = S.cfg.get("spots"); vs["life"]["place"] = life_place()      # where Tudor is; the spots saved (their names)
+            vs["life"]["spots"] = sorted(n for n in SPOTS if isinstance(sp, dict) and n in sp)
         except Exception as e: log(f"Life: status failed ({type(e).__name__}: {e})", "warn")
     return vs
 
