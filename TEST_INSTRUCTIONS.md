@@ -522,6 +522,74 @@ puzzled head tilt and a rising "hm?".
    with the new key by itself. Copy the *old* key file to another computer, or keep a copy and
    restore it: the arm refuses it (`the arm refused this computer's key`).
 
+### 8g. His own life (branch `feat/dummy-life`)
+
+Offline first: `test_life.py` and `test_life_server.py` both end in `N/N passed`. For the bench
+you need the camera on (he checks for hands with it), a page open, Live on, and the arm engaged
+and on the start pose or the rest pose. Voice > Personality shows his mood, and under it why he's
+still (`why still: ...`) or when his next move is due.
+
+1. **Awake.** Set the mode to Awake. Leave the controls alone for 30 s. Expect him to get up to
+   the perch if he was at rest, and to make a small idle move (a breath, a glance, a fidget)
+   within about 3 minutes (set "Idle moves" to 30 s to see it sooner). Put a hand on the table in
+   the camera's view: he freezes where he is, the page says `a hand is in view`, and if he was
+   mid-move he eases back to the perch about 3 s after the hand is gone. Nothing moves while it's
+   there.
+2. **Dozing.** Set the mode to Dozing and put him on the perch (Start pose), then leave
+   everything alone for 2 minutes. Expect a slow yawn, then he folds down onto the desk
+   slowly. Push a joint by hand: it resists (engaged, not limp). Say "Dummy, good boy": he gets up
+   first, then dances. Say it again once he's up: he dances without rising. Now jog him somewhere
+   (or say "Dummy, left") and leave him 3 minutes: he stays where you put him (no settle). Say
+   "Dummy, yes": he nods, and 2 minutes later he yawns and settles from there.
+3. **Relax.** Say "Dummy, relax". He goes limp, and over the next 5 minutes nothing moves, in every mode.
+4. **Close the page.** Close every browser tab with the server running: nothing moves, even in
+   Awake. Reopen it: he carries on as soon as the other gates allow it (the 30 s hush only applies if you touched the controls in the last 30 s).
+5. **Touch a slider.** Jog a joint (or press STOP). For the next 30 s nothing of his own moves, and
+   the page says `you touched the controls`. Turning Live on does the same.
+6. **Late at night.** Set quiet hours to include now (the two hour steppers). No idle moves at
+   all, and the reactions are slower and smaller than by day. He still gets up and settles. Set
+   both steppers to the same hour: that means no quiet hours at all, not quiet all day.
+7. **Restart the server.** Praise him a few times so the happy bar is up, restart `server.py`, open
+   the page: the score is the same (it's in `life_state.json`).
+8. **Speed.** Every time he gets up, settles or eases back, it's slow (20 degrees a second, not the
+   speed slider). A gesture never goes faster than the 180 degrees a second at the top of the
+   Gesture speed slider.
+9. **Perch.** Jog him to a pose you like, press **Save perch here**. Rest, then wake him: he rises
+   to that pose. With the tool lower than the way down to rest, Save perch is refused with
+   a warning in the log.
+10. **Told to rest.** In Awake, press **Rest pose** (or say "Dummy, rest pose"). He folds down and
+    stays down, for minutes. Say anything to him ("Dummy, slower"), or switch the mode: he gets up
+    again. "Dummy, undo" after he got up says `nothing to undo`.
+11. **Cancelling a spoken rise.** In Dozing at rest, say "Dummy, good boy" and, while he is
+    crossing over to the perch, close the page (or switch voice off, or say "Dummy, open"). He stops
+    where he is and stays there; nothing carries on at slider speed. Say "Dummy, up" mid-rise
+    instead: he goes up from where he really is, not from the perch.
+12. **Stopped part way up.** In Dozing at rest, say "Dummy, good boy" and press STOP while he is
+    still coming straight up off the desk. Then say "Dummy, hello": he goes on straight up (slowly)
+    and then waves. Before, he refused with "no room (the table)" and stayed down there.
+13. **Camera turned away.** In Awake, turn the camera away from the arm (to the whiteboard) so no
+    marker is in view. The page says `why still: the camera can't see the markers around him`, and
+    a move of his own under way stops where it is. Turn it back: he carries on (eases back to the
+    perch if he was stopped mid-move). With the camera simply in place, check that this line never
+    shows while he idles, including when he hangs over a marker.
+14. **Page controls during his own move.** While he glances or fidgets, drag the roll slider (or
+    press Open/Close, or a jaws or Try button): his move stops at once, the roll stays where you
+    put it, and he keeps still for 30 s (`you touched the controls`).
+15. **Bedtime at rest.** In Dozing, once he has settled on the desk, have Appy put him to bed (or
+    say "Dummy, relax"): he goes limp where he is, without lifting off the desk first.
+16. **Appy's wake and the perch.** With a perch saved, have Appy wake him from limp at rest: he
+    goes to the perch (not the start pose) and stretches. Watch that move from the desk: it is a
+    joint move at the slider's speed, as to the start pose before.
+
+**Watch him and Appy interact (chatty test mode).** Turn on **Chatty test** at the top of
+Voice -> Personality. The idle line turns amber and reads `CHATTY TEST: 20-40 s`. Set the mode
+to Awake (Dozing settles him on the desk after 2 min alone, and at rest he makes no idle moves),
+Live on, the camera on the arm. Talk to Appy and watch: his own moves come every 20 to 40 s,
+and Appy's commands cut them short at once. Check the safety is the same as in step 1 onwards:
+a hand in view stops him, touching the controls hushes him for 30 s, the camera turned away keeps
+him still, and quiet hours still win over chatty. Turn it off when you're done (it is saved in
+voice.json and stays on across restarts).
+
 ---
 
 

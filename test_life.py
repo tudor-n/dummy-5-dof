@@ -1,0 +1,272 @@
+"""test_life.py - tests for life.py (DUMMY's mood). Run: python test_life.py"""
+import random
+from datetime import datetime
+
+from life import Mood, in_quiet, Life, Ctx
+
+t = [1_000_000.0]
+
+
+def clock():
+    return t[0]
+
+
+def mood(hour=11):
+    t[0] = 1_000_000.0
+    return Mood(clock=clock, wall=lambda: datetime(2026, 1, 1, hour, 0))
+
+
+def test_praise_lifts_and_scold_drops_the_score_within_bounds():
+    m = mood(); m.feed("praise"); assert abs(m.score_now() - 0.25) < 1e-9
+    for _ in range(10): m.feed("praise")
+    assert m.score_now() == 1.0
+    for _ in range(20): m.feed("scold")
+    assert m.score_now() == -1.0
+
+def test_score_halves_in_eight_hours_and_grudge_in_two():
+    m = mood(); m.feed("praise"); m.feed("appy_tease")
+    t[0] += 8 * 3600; assert abs(m.score_now() - 0.125) < 1e-6
+    m2 = mood(); m2.feed("appy_tease"); t[0] += 2 * 3600; assert abs(m2.grudge_now() - 0.1) < 1e-6
+
+def test_appy_teasing_never_touches_the_score():
+    m = mood(); m.feed("appy_tease"); assert m.score_now() == 0.0 and m.grudge_now() > 0
+
+def test_quiet_hours_wrap_midnight():
+    assert in_quiet(23, (23, 8)) and in_quiet(0, (23, 8)) and in_quiet(7, (23, 8)) and not in_quiet(8, (23, 8))
+    assert in_quiet(14, (13, 15)) and not in_quiet(15, (13, 15))
+
+def test_energy_is_low_in_quiet_hours_and_high_late_morning():
+    assert mood(hour=2).energy((23, 8)) <= 0.3
+    assert mood(hour=11).energy((23, 8)) >= 0.8
+
+def test_attention_need_grows_while_ignored_and_resets_on_any_interaction():
+    m = mood(); m.feed("command"); assert m.attention() == 0.0
+    t[0] += 900; assert abs(m.attention() - 0.5) < 1e-6
+    t[0] += 5000; assert m.attention() == 1.0
+    m.feed("command"); assert m.attention() == 0.0
+
+def test_mood_shapes_size_and_tempo_monotonically_and_within_bounds():
+    hi, lo = mood(hour=11), mood(hour=11)
+    for _ in range(4): hi.feed("praise"); lo.feed("scold")
+    assert hi.size_mult((23, 8)) > lo.size_mult((23, 8))
+    assert 0.6 <= lo.size_mult((23, 8)) and hi.size_mult((23, 8)) <= 1.2
+    assert mood(hour=2).tempo_mult((23, 8)) < mood(hour=11).tempo_mult((23, 8))
+    assert 0.6 <= mood(hour=2).tempo_mult((23, 8)) and mood(hour=11).tempo_mult((23, 8)) <= 1.2
+    assert 0.85 <= lo.pitch((23, 8)) < hi.pitch((23, 8)) <= 1.15
+
+def test_dump_and_load_round_trip_and_keep_decaying_across_a_restart():
+    m = mood(); m.feed("praise"); d = m.dump()
+    assert set(d) == {"score", "score_t", "grudge", "grudge_t", "last_touch", "greeted", "events"}
+    t[0] += 8 * 3600; m2 = Mood(clock=clock, wall=lambda: datetime(2026, 1, 1, 11, 0)); m2.load(d)
+    assert abs(m2.score_now() - 0.125) < 1e-6 and m2.events[-1]["what"] == "praise"
+
+def test_load_survives_garbage_and_a_clock_that_went_back():
+    m = mood(); m.load({"score": "x", "events": 5}); assert m.score_now() == 0.0
+    m = mood(); m.load({"score": 0.5, "score_t": t[0] + 3600}); assert m.score_now() == 0.5   # a future stamp: no growth, no crash
+    m = mood(); m.load({"score": 7}); assert m.score_now() == 1.0
+
+def test_every_mood_change_is_logged_with_its_effect():
+    m = mood(); m.feed("praise"); m.feed("appy_tease")
+    whats = [e["what"] for e in m.snapshot((23, 8))["events"]]
+    assert whats[:2] == ["appy_tease", "praise"] and m.snapshot((23, 8))["events"][0]["effect"] == "grudge+"
+
+
+def life(hour=11):
+    t[0] = 1_000_000.0
+    return Life(clock=clock, wall=lambda: datetime(2026, 1, 1, hour, 0), rng=random.Random(0))
+
+def ctx(**kw):
+    d = dict(mode="awake", can_move=True, pose="perch", quiet=(23, 8))
+    d.update(kw)
+    return Ctx(**d)
+
+def test_praise_feeds_the_score_and_returns_a_varied_dance_or_perk():
+    L = life(); b = L.react("praise", ctx())
+    assert L.mood.score_now() > 0 and b.kind == "gesture" and b.frames and b.names[0] in ("dance", "perk")
+
+def test_the_same_variant_never_runs_twice_in_a_row():
+    L = life(); names = [L.react("praise", ctx()).names for _ in range(30)]
+    assert all(a != b for a, b in zip(names, names[1:]))
+
+def test_a_low_score_makes_a_small_hello_and_a_high_one_adds_a_nod():
+    lo = life()
+    for _ in range(4): lo.mood.feed("scold")
+    b = lo.react("hello", ctx()); assert b.size < 0.75
+    hi = life()
+    for _ in range(4): hi.mood.feed("praise")
+    assert any(hi.react("hello", ctx()).names == ("wave", "nod") for _ in range(10))
+
+def test_mode_off_reacts_exactly_as_today_but_still_remembers():
+    L = life(); b = L.react("praise", ctx(mode="off"))
+    assert b.names == ("dance",) and b.frames is None and b.size == 1.0 and b.tempo == 1.0
+    assert L.mood.score_now() > 0
+
+def test_off_never_moves_on_its_own():
+    L = life(); t[0] += 3600
+    assert L.step(ctx(mode="off")) is None
+
+def test_nothing_unprompted_when_the_server_says_no():
+    L = life(); assert L.step(ctx()) is None
+    due = t[0] + L.snapshot(ctx())["next"]
+    while t[0] < due - 2: t[0] += 1; assert L.step(ctx()) is None
+    for _ in range(10): t[0] += 1; assert L.step(ctx(can_move=False)) is None     # at and after the due time
+    assert t[0] > due and L.step(ctx()) is None                                   # dropped, not queued
+    for _ in range(400):
+        t[0] += 1
+        if L.step(ctx()): return
+    assert False, "a move never fired again"
+
+def test_dozing_idle_moves_dont_delay_settling():
+    L = life(); L.touch(); t0 = t[0]; idles = 0; settled = None
+    while settled is None and t[0] < t0 + 300:
+        t[0] += 1; b = L.step(ctx(mode="dozing", idle_every=30.0))
+        if b and b.kind == "settle": settled = t[0] - t0
+        elif b and t[0] < t0 + 120: idles += 1
+    assert idles >= 1 and settled is not None and 119 <= settled <= 121, (idles, settled)
+
+def test_an_unknown_reaction_nods_in_every_mode():
+    for m in ("off", "awake"): assert life().react("bogus", ctx(mode=m)).names == ("nod",)
+
+def test_awake_idles_about_every_idle_every_seconds_with_small_gestures():
+    L = life(); got = []
+    for _ in range(3600):
+        t[0] += 1; b = L.step(ctx())
+        if b: got.append((t[0], b))
+    assert 15 <= len(got) <= 60, len(got)            # idle_every 120 s, x0.5-1.5, over an hour
+    assert all(b.kind == "gesture" and set(b.names) <= {"breathe", "glance", "fidget", "perk", "wave", "yawn"} for _, b in got)
+
+def test_quiet_hours_and_calm_mean_no_idle_moves():
+    L = life(hour=2)
+    for _ in range(1800): t[0] += 1; assert L.step(ctx()) is None
+    L = life()
+    for _ in range(1800): t[0] += 1; assert L.step(ctx(calm=True)) is None
+
+def test_dozing_settles_after_a_quiet_spell_on_the_perch_and_stays_at_rest():
+    L = life(); L.touch()
+    t[0] += 119; assert all(b is None or b.kind != "settle" for b in [L.step(ctx(mode="dozing"))])
+    t[0] += 2; b = L.step(ctx(mode="dozing")); assert b is not None and b.kind == "settle"
+    for _ in range(600): t[0] += 1; assert L.step(ctx(mode="dozing", pose="rest")) is None
+
+def test_awake_at_rest_rises_and_never_settles():
+    L = life(); t[0] += 10
+    assert L.step(ctx(pose="rest")).kind == "rise"
+    for _ in range(600):
+        t[0] += 1; b = L.step(ctx())
+        assert b is None or b.kind != "settle"
+
+def test_a_limp_arm_gets_nothing():
+    L = life()
+    for _ in range(600): t[0] += 1; assert L.step(ctx(pose="limp")) is None
+
+def test_snapshot_says_mode_mood_and_when_the_next_idle_is():
+    L = life(); L.react("praise", ctx()); s = L.snapshot(ctx())
+    assert s["mode"] == "awake" and s["score"] > 0 and s["events"][0]["what"] == "praise" and "next" in s
+
+
+
+# ------------------------------------------------------------------------------- final review fixes
+
+def test_equal_quiet_hours_mean_no_quiet_hours():
+    assert not any(in_quiet(h, (8, 8)) for h in range(24))
+    assert not any(in_quiet(h, (0, 0)) for h in range(24))
+    L = life(hour=3); got = 0
+    for _ in range(1800):
+        t[0] += 1
+        if L.step(ctx(quiet=(8, 8))): got += 1
+    assert got >= 1, "from == to counted as quiet all day"
+
+def test_load_clamps_future_stamps_to_now():
+    m = mood(); now = t[0]
+    m.load({"score": 0.5, "score_t": now + 86400, "grudge": 0.5, "grudge_t": now + 86400, "last_touch": now + 86400})
+    assert m._score_t == now and m._grudge_t == now and m.last_touch == now, (m._score_t, m._grudge_t, m.last_touch, now)
+    t[0] += 8 * 3600
+    assert abs(m.score_now() - 0.25) < 1e-6 and abs(m.grudge_now() - 0.5 / 16) < 1e-6   # it decays from now, not from tomorrow
+    assert m.attention() == 1.0
+
+def test_awake_told_to_rest_stays_down_until_touched_spoken_to_or_the_mode_changes():
+    for wake in ("touch", "react", "mode"):
+        L = life(); t[0] += 10
+        L.told_to_rest()
+        for _ in range(600): t[0] += 1; assert L.step(ctx(pose="rest")) is None, wake
+        if wake == "touch": L.touch()
+        elif wake == "react": L.react("hello", ctx(pose="rest"))
+        else: assert L.step(ctx(mode="dozing", pose="rest")) is None
+        t[0] += 1; b = L.step(ctx(pose="rest"))
+        assert b is not None and b.kind == "rise", wake
+
+def test_dozing_never_settles_a_pose_you_placed_but_does_from_the_perch():
+    L = life(); L.touch()
+    for _ in range(600):
+        t[0] += 1; b = L.step(ctx(mode="dozing", pose="other", placed=True, idle_every=600.0))
+        assert b is None or b.kind != "settle", t[0]
+    t[0] += 1; b = L.step(ctx(mode="dozing", pose="perch", placed=True))      # back at the perch: he may settle
+    assert b is not None and b.kind == "settle"
+    L = life(); L.touch(); t[0] += 121                                          # a pose life itself left him in
+    b = L.step(ctx(mode="dozing", pose="other", placed=False)); assert b is not None and b.kind == "settle"
+
+# ------------------------------------------------------------------------------- chatty test mode
+
+def _gaps(L, c, secs=3600):
+    """The seconds between his own moves over secs, stepping a second at a time."""
+    at = []
+    for _ in range(secs):
+        t[0] += 1
+        if L.step(c): at.append(t[0])
+    return [b - a for a, b in zip(at, at[1:])]
+
+def test_chatty_idles_every_20_to_40_s_and_normal_keeps_idle_every():
+    g = _gaps(life(), ctx(chatty=True))
+    assert len(g) >= 80 and min(g) >= 20 and max(g) <= 41, (len(g), min(g), max(g))
+    g = _gaps(life(), ctx(idle_every=120.0))
+    assert min(g) >= 60 and max(g) <= 181, (min(g), max(g))
+
+def test_switching_chatty_on_draws_the_next_idle_again():
+    L = life(); c = ctx(idle_every=600.0)
+    L.step(c); assert L.snapshot(c)["next"] > 40
+    c = ctx(idle_every=600.0, chatty=True)
+    L.step(c); assert 20 <= L.snapshot(c)["next"] <= 40 and L.snapshot(c)["chatty"] is True
+
+def test_chatty_keeps_every_no_of_the_normal_mode():
+    """Only the gap changes: quiet hours, calm, the server's gates, Off and a limp arm still mean nothing."""
+    for chatty in (False, True):
+        L = life(hour=2)
+        for _ in range(1800): t[0] += 1; assert L.step(ctx(chatty=chatty)) is None
+        for kw in (dict(calm=True), dict(can_move=False), dict(mode="off"), dict(pose="limp")):
+            L = life()
+            for _ in range(600): t[0] += 1; assert L.step(ctx(chatty=chatty, **kw)) is None, (chatty, kw)
+
+def test_chatty_settles_and_reacts_exactly_like_normal():
+    settled = {}
+    for chatty in (False, True):
+        L = life(); L.touch(); t0 = t[0]
+        while t[0] < t0 + 300:
+            t[0] += 1; b = L.step(ctx(mode="dozing", chatty=chatty))
+            if b and b.kind == "settle": settled[chatty] = t[0] - t0; break
+    assert settled[False] == settled[True] and 119 <= settled[True] <= 121, settled
+    a, b = life(), life()
+    for r in ("praise", "hello", "scold", "trick", "praise"):
+        x, y = a.react(r, ctx()), b.react(r, ctx(chatty=True))
+        assert (x.names, x.frames, x.size, x.tempo) == (y.names, y.frames, y.size, y.tempo), r
+
+
+# ------------------------------------------------------------------------------- runner
+
+def main():
+    tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
+    fails = []
+    for name, fn in tests:
+        try:
+            fn()
+            print(f"  PASS  {name}")
+        except AssertionError as e:
+            fails.append(name)
+            print(f"  FAIL  {name}: {e}")
+        except Exception as e:
+            fails.append(name)
+            print(f"  ERROR {name}: {type(e).__name__}: {e}")
+    print(f"\n{len(tests) - len(fails)}/{len(tests)} passed")
+    return 1 if fails else 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

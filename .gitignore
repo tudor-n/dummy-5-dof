@@ -10,3 +10,5 @@ __pycache__/
 debug-*.log
 servo_cal.json
 PR_DESCRIPTION.md
+life_state.json
+life_state.tmp
