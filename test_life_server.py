@@ -1034,6 +1034,46 @@ def test_after_a_stop_part_way_up_a_reaction_gets_up_first():
     _run(go, life_mode="dozing")
 
 
+def test_appy_wake_refused_with_a_hand_in_view():
+    """Appy's wake drives to the perch: never with a hand in the camera's view, or one gone less than
+    HAND_CLEAR_S ago (the hand check life uses). No hand: it wakes as before."""
+    async def go():
+        _appy_on(); clk = _Clock(); HT = _alive(clk)
+        HT.hand = True; await asyncio.sleep(0.25)
+        S.tgt = list(START); S.tgt[0] = 60.0; S.cur = list(S.tgt); before = list(S.tgt)
+        r = await _appy(sv.appy_wake)
+        assert not r["ok"] and r["id"] is None and r["result"] == "refused: a hand is in view", r
+        HT.hand = False; await asyncio.sleep(0.25)                     # gone, but only just
+        r = await _appy(sv.appy_wake)
+        assert not r["ok"] and r["result"] == "refused: a hand is in view", r
+        await asyncio.sleep(0.3); assert S.tgt == before and S.voice_task is None, S.tgt
+        S.hand_at = time.time() - sv.HAND_CLEAR_S - 0.1
+        r = await _appy(sv.appy_wake); assert r["ok"], r
+        e = await _appy_done(r["id"])
+        assert e["ok"] and "awake" in e["result"], e
+    _with_appy(go, life_mode="awake", idle_every=600.0)
+
+
+def test_appy_wake_never_drives_off_a_pose_a_person_placed():
+    """Live on and the arm where a person put it (jogged, a spoken move: life_placed, as Dozing reads
+    it): Appy's wake would drive it off to the perch, so it is refused. Live off hands the arm back."""
+    async def go():
+        _appy_on(); S.speed = 120.0
+        S.tgt = list(START); S.tgt[0] = 60.0; S.cur = list(S.tgt); before = list(S.tgt)
+        S.life_placed = True
+        r = await _appy(sv.appy_wake)
+        assert not r["ok"] and r["id"] is None and r["result"].startswith("refused: someone put the arm"), r
+        await asyncio.sleep(0.3); assert S.tgt == before and S.live, S.tgt
+        S.life_placed = False                                     # his own pose (or at the perch): wakes
+        r = await _appy(sv.appy_wake); assert r["ok"], r
+        e = await _appy_done(r["id"]); assert e["ok"], e
+        S.life_placed = True; S.tgt = list(before); await asyncio.sleep(1.0)
+        await sv.handle(next(iter(S.clients)), {"type": "live", "on": False})
+        r = await _appy(sv.appy_wake); assert r["ok"], r          # Live off: nobody is driving it
+        e = await _appy_done(r["id"]); assert e["ok"] and "awake" in e["result"], e
+    _with_appy(go, life_mode="off")
+
+
 def test_appy_wake_goes_to_a_saved_perch():
     async def go():
         _appy_on(); S.speed = 120.0; S.live = False; S.limp = 0x3F
