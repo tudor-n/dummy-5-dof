@@ -268,6 +268,7 @@ class HandTracker:
         self.latest = None
         self.running = False
         self.error = ""             # '' when fine, else why the landmarker could not load
+        self.hz = TRACK_HZ          # frames a second it looks at: follow wants them all, life's hand check a few
         self.on_obs = None          # called with every Observation (the server points it at controller.feed)
         self._thread = None; self._lm = None; self._ts = 0
         self._err_t = 0.0; self._errs = 0
@@ -345,7 +346,7 @@ class HandTracker:
             if self.on_obs is not None:
                 try: self.on_obs(obs)
                 except Exception as e: self._fail(f"follow error: {type(e).__name__}: {e}")
-            time.sleep(max(0.0, 1.0 / TRACK_HZ - (time.time() - t0)))
+            time.sleep(max(0.0, 1.0 / max(0.1, float(self.hz)) - (time.time() - t0)))
 
     def _detect(self, rgb):
         import mediapipe as mp

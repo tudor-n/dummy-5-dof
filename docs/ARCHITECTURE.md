@@ -18,6 +18,7 @@ Three processes' worth of responsibility, two of them in one Python process.
 │   follow (thread) ─────────► finger.py                   │
 │   voice (threads) ─────────► hearing.py    ◄── mic       │
 │   gestures        ─────────► gestures.py   nod/wave/...  │
+│   life            ─────────► life.py       mood, idle    │
 └───────────┬──────────────────────────────────────────────┘
             │ USB serial or WiFi (TCP, dummy.local:3333), "J a0..a5"
 ┌───────────▼──────────────────────────────────────────────┐
@@ -499,6 +500,130 @@ back:
 A bare "Dummy" nods, and a short miss tilts his head, only when no voice task is running, so neither
 interrupts a relax fold or another gesture. A step refused at the reach limit, a find that saw
 nothing and a "no" answer shake his head through the same path, and only when a gesture can run.
+
+## Life
+
+On top of the personality, DUMMY has a life: he moves on his own now and then, and he has a mood
+that lasts. It has three modes (Voice tab > Personality, or `life_mode` in `voice.json`):
+
+| Mode | Resting state | What he does on his own |
+|---|---|---|
+| Off | as before | nothing. Reactions to what you say are the plain gestures from the table above |
+| Dozing (the default) | on the desk at the rest pose, **engaged** (the joints resist a push), not limp | gets up when something happens, reacts, makes small idle moves while he's up, and after 2 minutes of nobody touching him yawns and folds back down to rest: from the perch, or from a pose he got to himself, never from one you put him in |
+| Awake | holds the perch pose in the air | gets up to the perch by himself, makes small idle moves now and then, never settles; told to rest, he stays down until you next talk to him, he reacts, or the mode changes |
+
+"Dummy, relax" still goes limp in every mode. Life never turns Live on and never wakes a relaxed
+arm joint. Mood changes how he does a thing (size, tempo, which variant, the pitch of his beeps),
+never whether: a real task is never refused because he's sulking.
+
+**life.py is the mind, and pure.** It has no server, no asyncio and no serial. Time only comes in
+through an injected `clock` and `wall`, and randomness through an injected `random.Random`, so
+`test_life.py` runs it offline and repeatably.
+- `Mood` is four numbers: **score** (-1 to 1; praise, thanks and hello lift it, a scolding drops
+  it; it halves every 8 hours), **energy** (from the hour of the day: low in quiet hours, best
+  late morning, a little extra just after you've talked to him), **attention** (grows while nobody
+  touches him, full after 30 minutes) and **grudge** (held against Appy after a tease, halves
+  every 2 hours). It also keeps the last 20 events for the page, and `dump()` / `load()` for
+  `life_state.json`.
+- `Ctx` is what the server tells `Life` each time: the mode, whether every gate passed
+  (`can_move`), the pose (`rest`, `perch`, `other` or `limp`), the quiet hours (`from == to` means
+  none), `idle_every`, and `placed`: a person put the arm where it is.
+- Two latches keep him obedient. **Told to rest:** `Life.told_to_rest()` (the server calls it for
+  the Rest pose button and "Dummy, rest pose", both `rest_seq()`) stops Awake getting up from rest
+  until the next `touch()`, `react()` or a mode change seen in `step()`. **Placed:** Dozing settles
+  only from the perch or from a pose life produced. The server's `S.life_placed` is set by anything
+  that moves the arm for a person (a page message that hushes life, STOP, a spoken command with the
+  `c` flag, follow) and cleared when life next changes his pose (a rise, settle or ease-back, or a
+  spoken reaction's rise) or he is spoken to with a reaction. His idle gestures end where they began,
+  so they leave it alone.
+- `Behaviour` is what comes back: a `gesture`, a `rise`, a `settle` or a `back` (the server's own ease-back to the perch after a hand stopped him), with jittered keyframes
+  (`gestures.vary`), a size and a tempo shaped by the mood, and a `why` for the log and the page.
+- `Life.react()` picks a variant of a reaction (a hello is a wave, sometimes a wave and a nod; a
+  low score gives a smaller, slower one; never the same variant twice running when there's a
+  choice). `Life.step()` is called every 10th control-loop tick and returns the next unprompted
+  move or nothing. An idle move that comes due while a gate is shut is dropped, never queued.
+- The idle moves are the gestures `breathe` (a slow few-degree wrist pitch), `glance`, `fidget`,
+  and for a lonely, lively or sleepy DUMMY a `wave` or a `yawn`; `perk` is a little bounce for
+  good news. They run about every `idle_every` seconds (default 120, randomised x0.5 to x1.5),
+  and not at all in quiet hours (default 23:00 to 08:00). The **chatty test mode** (voice.json
+  `chatty`, the Personality page's Chatty test switch) draws that gap from 20 to 40 s instead
+  (`CHATTY_IDLE_S`), to watch him and Appy without long waits. It is the only thing it changes:
+  every gate below, the 30 s hush, the 20 deg/s pose changes, the settle after 2 min and the
+  reactions are the same, and quiet hours still win. Part A has no other timers that pace his
+  reactions to Appy (teases, praise and presence are Parts B and C).
+
+**server.py decides whether he may.** `life_gates()` runs these in order and the first one that
+fails is the reason (`why`) the page shows:
+1. personality on, Live on, no pick running, no relaxed arm joint (`gesture_check()`);
+2. a page is open (with none, nothing moves);
+3. follow is off;
+4. no pick is waiting for a yes;
+5. he isn't holding something;
+6. no other voice task is running;
+7. the arm is still: no jog in progress and every joint at its target;
+8. nobody used the controls for 30 s (`LIFE_HUSH_S`). A move from a page, STOP (spoken or on the
+   page) and turning Live on all start this hush. So do the page's roll, gripper, jaws and gesture
+   Try buttons (`LIFE_TOUCH`): follow lets those through, but for life they are a hand on the
+   controls, and they also stop a move of his own first (it sets whole poses, so it would undo them);
+9. the hand check can see, and sees no hand (and none for the last 3 s);
+10. the camera is on the arm: `V.pose_health()` is ok, so it sees the markers around him. Turned
+   away (to Appy's whiteboard, say) it would see no hand near the arm however close one was, so
+   no markers, or an unknown pose, holds him still too ("the camera can't see the markers
+   around him"), and stops a move of his own under way, like a hand does.
+
+His own move runs as `S.voice_task`, so STOP, manual control, another command, follow, voice off,
+a lost link and the last page closing all cancel it, and it freezes where it is rather than
+finishing. Voice wins over his own moves: a spoken command or reaction takes over from a rise,
+settle or ease-back, planned from where the arm is then.
+
+**`voice_cancel()` holds the arm.** When the task it cancels is a move of his own (`life_owns()`)
+or a spoken reaction's rise off the desk (`S.rise_task`, from `life_rise_and`), it first sets the
+target to where the arm is (`hold_here()`), synchronously at the caller, and then cancels. A
+cancelled rise's `finally` resets `S.slow`, so without the hold the rest of the crossing would run
+at the slider's speed, with nobody's page open. It lives in `voice_cancel()` so every caller is safe
+by default, including new ones on other branches: **a merge of `fix/wifi-link-lost` must keep the
+hold in its new `link_lost()` path**, which it does as long as that path calls `voice_cancel()`
+(and doesn't cancel `S.voice_task` directly). A spoken rise is still not "his own": a hand in view
+doesn't stop it, only the things that cancel any spoken command.
+
+**The hand check shares `HT` with follow.** While life is on and there's a camera, the same hand
+tracker follow uses runs at a low rate (5 Hz) so he can see a hand on the table; follow runs it at
+full rate when it's on. It stops again (unless follow is running) when life is off, or when he
+couldn't move anyway: no page open, Live off or an arm joint relaxed, so MediaPipe isn't run for
+nothing. Started again, it has no look yet, so the blind gate holds him until its first one. Every tick
+records `S.hand_at` when it sees a hand, whatever else is holding him still. A hand in view
+stops a move of his own where it is; so does the check going blind (no camera, an error, or its
+newest look more than 1 s old), because if he can't check he doesn't move. Once the hand has been
+gone 3 s he eases back to the perch, if the hand stopped him halfway somewhere, at 20 °/s.
+
+**Rise, settle and the perch.** The **perch** is the awake pose life holds and gestures from: the
+start pose, unless you saved another with Voice > Personality > **Save perch here** (`setperch`,
+stored in `config.json` as `perch`). It's refused while an arm joint is relaxed, and if the tool is lower than the top of the way
+down to rest, because `rise()` crosses from there to the perch. `rise()` is the reverse of
+`park()`: straight up through `rest_approach()`'s waypoints, then over to the perch. `settle` is
+a slow yawn and then `park(slow_all=True)`, so the whole way down is slow and he ends engaged.
+Every unprompted pose change (rise, settle, ease-back) runs at `REST_DESCENT_DPS` (20 °/s), not the
+speed slider. Gestures run at the gesture speed, capped at 180 °/s whatever his mood says
+(`GESTURE_SPEED_MAX`). A spoken reaction while he's at rest rises first and then reacts, as one
+cancellable task (`life_rise_and`), and only if the reaction would fit at the perch. Whenever his
+pose changes this way (a rise, settle or ease-back, or a spoken reaction's rise), `S.voice_undo` is
+cleared, so "Dummy, undo" can't jump from the perch or the desk to a pose from before it.
+
+**The mood is saved** in `life_state.json` (not in git) after each reaction, written
+atomically and reloaded at startup, so a restart keeps the score. Anything missing or bad in it
+falls back to a default. If `life.py` can't load, `LIFE` is `None` and the personality works as
+before.
+
+**Settings** (`voice.json`, the Personality page): `life_mode` (`off`, `dozing`, `awake`),
+`idle_every` (30 to 600 s), `quiet_from` and `quiet_to` (hours 0 to 23), `chatty` (true or false, off by default). A hand-edited value
+that isn't a number in range is read as its default (`life_setting()`), and without hearing
+(`HEAR` is `None`) life is off. The page also shows his mood bars
+(happy, energy, needs attention), the last events and, in plain words, why he's still right now or
+when his next move is due.
+
+`test_life.py` checks `life.py` on its own (decay, persistence, variants, the settle timer, nothing
+unprompted when the server says no). `test_life_server.py` runs the server's side against the real
+control loop: the gates, the hush, the hand check, rise and settle, voice winning, and STOP.
 
 ## Frames and the chain of trust
 
