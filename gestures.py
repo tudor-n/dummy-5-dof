@@ -53,6 +53,12 @@ GESTURES = {
     "perk": [(0.15, {"down": -8}), (0.15, {"down": 6}), (0.15, {"down": -6}), (0.2, {})],
     # sleepy: head up slowly, hold, then sag
     "yawn": [(0.8, {"down": -10}), (0.5, {"down": -10}), (0.9, {"down": 12}), (0.7, {})],
+    # dig at him: swing the base away, head a little high, hold the cold shoulder, come back
+    "turn_back": [(0.5, {"base": 40, "down": -8}), (1.5, {"base": 40, "down": -8}), (0.6, {})],
+    # mock: six rapid gripper pulses, a small head bob with each, like a yapping mouth
+    "mock": [(0.12, {"grip": 30, "down": 4}), (0.12, {"grip": -30, "down": -4}), (0.12, {"grip": 30, "down": 4}),
+             (0.12, {"grip": -30, "down": -4}), (0.12, {"grip": 30, "down": 4}), (0.12, {"grip": -30, "down": -4}),
+             (0.15, {})],
 }
 TEMPO = {"bow": 0.5, "sad": 0.35, "wake": 0.6, "breathe": 0.04, "yawn": 0.15}
 # x the joint speed (120 deg/s): the solemn (and sleepy) ones move slowly. Keyframe seconds are only minimums, so
@@ -60,10 +66,12 @@ TEMPO = {"bow": 0.5, "sad": 0.35, "wake": 0.6, "breathe": 0.04, "yawn": 0.15}
 JOINT = {"base": 0, "down": 3, "roll": 4}
 DONE = {"nod": "nodded", "shake": "shook his head", "dance": "danced", "wave": "waved", "bow": "bowed",
         "huh": "tilted his head", "sad": "drooped", "wake": "stretched and shook himself awake",
-        "breathe": "breathed", "glance": "glanced around", "fidget": "fidgeted", "perk": "perked up", "yawn": "yawned"}
+        "breathe": "breathed", "glance": "glanced around", "fidget": "fidgeted", "perk": "perked up", "yawn": "yawned",
+        "turn_back": "turned his back", "mock": "mocked"}
 VERB = {"nod": "nod", "shake": "shake his head", "dance": "dance", "wave": "wave", "bow": "bow",
         "huh": "tilt his head", "sad": "droop", "wake": "stretch",
-        "breathe": "breathe", "glance": "glance around", "fidget": "fidget", "perk": "perk up", "yawn": "yawn"}
+        "breathe": "breathe", "glance": "glance around", "fidget": "fidget", "perk": "perk up", "yawn": "yawn",
+        "turn_back": "turn his back", "mock": "mock"}
 
 
 def vary(names, rng, amount=0.12):
@@ -76,6 +84,12 @@ def vary(names, rng, amount=0.12):
         for t, o in GESTURES[name]:
             out.append((t * f(), {k: (v if k == "grip" else v * f()) for k, v in o.items()}))
     return out
+
+
+def facing(frames, sign):
+    """The same keyframes with every base offset multiplied by `sign` (+1 / -1): a gesture that
+    swings the base is aimed to one side or the other. Nothing else changes."""
+    return [(t, {k: (v * sign if k == "base" else v) for k, v in o.items()}) for t, o in frames]
 
 
 def _servo(home, offsets, joints, down_sign, scale):

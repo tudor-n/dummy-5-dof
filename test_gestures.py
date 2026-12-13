@@ -146,6 +146,40 @@ def test_idle_gestures_are_small():
         for _, o in G.GESTURES[name]: assert all(abs(v) <= 15 for k, v in o.items()), name
 
 
+def test_turn_back_and_mock_plan_from_the_start_pose():
+    for name in ("turn_back", "mock"):
+        steps, scale, why = plan(name)
+        assert steps and scale == 1.0, (name, why)
+        assert steps[-1][1][:5] == START[:5], name
+    tb = G.GESTURES["turn_back"]
+    assert max(abs(o.get("base", 0)) for _, o in tb) == 40 and any(o.get("down") == -8 for _, o in tb)
+    assert sum(t for t, _ in tb) >= 1.5
+    grips = [s[5] for _, s in plan("mock")[0]]
+    assert grips[-1] == 90.0 and grips.count(120.0) + grips.count(60.0) == 6, grips
+    assert all(s[5] is None for _, s in plan("turn_back")[0])
+
+
+def test_facing_mirrors_only_the_base():
+    fr = G.GESTURES["turn_back"]
+    assert G.facing(fr, 1) == fr
+    m = G.facing(fr, -1)
+    assert [t for t, _ in m] == [t for t, _ in fr]
+    for (_, a), (_, b) in zip(fr, m):
+        assert b.get("base") == (-a["base"] if "base" in a else None) and b.get("down") == a.get("down")
+        assert set(a) == set(b)
+    assert G.facing(G.GESTURES["mock"], -1) == G.GESTURES["mock"]      # no base: untouched
+    steps, _, _ = plan("turn_back", frames=m)
+    assert steps and steps[-1][1][:5] == START[:5]
+    assert abs((steps[0][1][0] - START[0]) + (plan("turn_back")[0][0][1][0] - START[0])) < 1e-6
+
+
+def test_every_gesture_has_done_and_verb_words():
+    for name in G.GESTURES:
+        assert G.DONE.get(name) and G.VERB.get(name), name
+    assert (G.DONE["turn_back"], G.VERB["turn_back"]) == ("turned his back", "turn his back")
+    assert (G.DONE["mock"], G.VERB["mock"]) == ("mocked", "mock")
+
+
 def test_vary_jitters_offsets_and_times_but_keeps_home_and_the_clap():
     import random
     a = G.vary(("dance",), random.Random(1)); b = G.vary(("dance",), random.Random(2))
