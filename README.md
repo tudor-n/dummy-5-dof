@@ -39,9 +39,9 @@ from a web page: from the laptop, or from an old Galaxy Tab propped up next to i
   up and settles. For testing with Appy, a **Chatty test** switch on the same page brings his own
   moves every 20 to 40 s; only the timing changes, every safety check stays.
   With Appy running he also reacts to where you are (a wave at the door when you arrive, a perk when you
-  work at the bench) and answers Appy's digs and praise. The Personality page has a **Perch** button and
-  **Desk / Appy / Bench / Door** buttons: stand the arm facing a direction and tap one to save where he
-  looks for that (hold a lit one to clear it), always from the perch with his markers in view. A line
+  work at the bench) and answers Appy's digs and praise. The Personality page has a **Save:** row of
+  **Perch / Desk / Appy / Bench / Door** buttons (a tap saves where the arm is; it never moves him): stand the arm
+  facing a direction and tap one to save where he looks for that (hold a lit one to clear it), always from the perch with his markers in view. A line
   there says where Tudor is ("Tudor: at the bench").
 - **Calibrate it properly:** a guided wizard takes each joint in turn (about ten minutes), so the
   maths matches the real servos to within millimetres.

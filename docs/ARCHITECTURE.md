@@ -527,7 +527,7 @@ through an injected `clock` and `wall`, and randomness through an injected `rand
   `life_state.json`.
 - `Ctx` is what the server tells `Life` each time: the mode, whether every gate passed
   (`can_move`), the pose (`rest`, `perch`, `other` or `limp`), the quiet hours (`from == to` means
-  none), `idle_every`, and `placed`: a person put the arm where it is.
+  none), `idle_every`, `placed`: a person put the arm where it is, and `hand`: the closed gate is a hand in view.
 - Two latches keep him obedient. **Told to rest:** `Life.told_to_rest()` (the server calls it for
   the Rest pose button and "Dummy, rest pose", both `rest_seq()`) stops Awake getting up from rest
   until the next `touch()`, `react()` or a mode change seen in `step()`. **Placed:** Dozing settles
@@ -613,7 +613,10 @@ cleared, so "Dummy, undo" can't jump from the perch or the desk to a pose from b
 `corner`, `out`, `unknown`; older than 120 s is `unknown`, and the page shows it as "Tudor: at the bench"). Only
 a change of place, or an arrival (`first_today`, or a numeric `away_s`), makes `Life.presence()` keep an event:
 Appy's 60 s heartbeat with the same place reacts to nothing. `life_tick` turns the event into a "seq" when the gates
-allow it (it waits up to `PLACE_WAIT_S` = 10 s for a free hand, then is dropped). The first arrival of the day is a
+allow it. It waits out only a hand in view (`Ctx.hand`), up to `PLACE_WAIT_S` = 10 s; any other closed gate
+(busy, holding something, the controls just used, blind...) drops it at once. A pose a person placed off the perch
+(`placed` and pose `other`) gets no place reaction at all: that pose stays set. A greeting saves `greeted` at once,
+so a restart the same day doesn't greet again. The first arrival of the day is a
 wave and a perk (and a nod when he's in a good mood) from the door spot; back after 30 minutes or more away, the
 same toward where Tudor is now; at the desk a small wave, at the bench a perk (a dance when his energy is high),
 at the corner a glance, going out a sad droop (only with a positive score). A corner or "out" while he is at rest
@@ -646,10 +649,17 @@ by both ears within 3 s (DUMMY's own and Appy's relay) feeds the mood and moves 
 **Every move Appy causes is hand-gated:** an `appy_own` answer (plain or with attitude) and a tease, praise or
 about reaction never start with a hand in view or within 3 s of one, and a hand stops them, as for his own moves.
 With life off, no camera or a blind hand check, Appy's own gesture orders are refused ("his own idea" needs the
-check); Tudor's relayed requests are unchanged.
+check), and so they are while he holds something (a dance or a mock would open the gripper on it), while a pick
+waits for Tudor's yes (checked before that "no", so Appy's order never answers the question), and on a pose a person
+placed off the perch (`appy_own_gate`). A tease, praise or about reaction goes through `life_gates()` (holding and
+the yes question close it too) and `Life.appy()` gives none on a placed pose: the mood still hears it. An `appy_own`
+order feeds the mood only as attention (`command`), never as Tudor's praise, hello or thanks; Tudor's relayed
+requests are unchanged.
 
-**Reports.** At the end of every sequence of his (`life_seq`, in one place) the server pushes a `report` event to
-Appy: `{did, why, at, mood, ok, interrupted}`, plus `refused: true` on a refusal that played out. A move cut short
+**Reports.** At the end of every sequence aimed at Appy (`life_seq`, in one place: a tease, praise or about
+reaction, and an `appy_own` answer with attitude; `at` is always `appy`) the server pushes a `report` event to
+Appy: `{did, why, at, mood, ok, interrupted}`, plus `refused: true` on a refusal that played out. Place reactions,
+idle moves and plain `appy_own` orders send none. A move cut short
 (a hand, STOP) reads "<did>, but was stopped partway" with `ok: false, interrupted: true`. See docs/APPY.md.
 
 **The mood is saved** in `life_state.json` (not in git) after each reaction, written

@@ -43,10 +43,13 @@ settings) `/appy/say` answers `ok: false`: nothing was done.
 Events: `done {id, cmd, ok, result, held}`, `live {on}`, `heard {text, heard_id, source}`, `stopped {by}`,
 and `report`:
 
-`report {did, why, at, mood, ok, interrupted, refused?}` is what DUMMY did of his own accord or because of Appy
-(a reaction to where Tudor is, an idle move, an answer to an intent). `did`: what he did, past tense ("waved",
-"mocked you"); `why`: what set it off; `at`: the spot he faced ("appy", "desk", ...); `mood`: his mood in brief
-(score, energy, grudge); `ok`; `interrupted`; and `refused: true` when he refused an order and played that out.
+`report {did, why, at, mood, ok, interrupted, refused?}` is what DUMMY did at Appy: his answer to a tease, praise
+or mention (`appy_tease`, `appy_praise`, `appy_about`), and an `appy_own` order answered with attitude (a tilt
+first, a shake after, or a refusal). A plain `appy_own` order (Appy's focus, quiet hours, inside the 60 s brake)
+has only its `done`; his own idle moves and his reactions to where Tudor is send no report. `did`: what he did,
+past tense ("turned his back on you", "mocked you"); `why`: what set it off ("you teased him"); `at`: always
+`"appy"` (the spot he faced); `mood`: his mood in brief (score, energy, grudge); `ok`; `interrupted`; and
+`refused: true` when he refused an order and played that out.
 A move cut short (a hand, STOP, Live off) reads "<did>, but was stopped partway" with `ok: false` and
 `interrupted: true`. A refused `appy_own` job's `done` event is `ok: false` with "refused: <did>", and its report
 also says it (`refused: true`), so Appy needn't parse words.
@@ -62,7 +65,12 @@ hours, Appy's focus or with life off: then an `appy_own` order plays plainly.
 
 Every move Appy causes (an `appy_own` answer, plain or with attitude; a tease, praise or about reaction) never
 starts with a hand in view or within 3 s of one, and a hand stops it. With life off, no camera, or a blind hand
-check, Appy's `appy_own` gesture orders are refused. Tudor's relayed requests are unchanged. In dry run Appy's
+check, Appy's `appy_own` gesture orders are refused. They are refused too while he holds something ("holding
+something": a dance or a mock would open the gripper on it), while a pick waits for Tudor's yes ("waiting for
+yes": the question stays open), and when a person has put him somewhere off the perch ("he's been put somewhere
+by hand": that pose stays set). The same holds for the tease, praise and about reactions: the mood hears Appy, he
+doesn't move. An `appy_own` order is attention for his mood, never Tudor's praise, hello or thanks. Tudor's
+relayed requests are unchanged. In dry run Appy's
 words still change his mood, but nothing moves and Appy gets `ok: false`. "Good boy" heard by both ears within
 3 s feeds his mood once and moves him once.
 

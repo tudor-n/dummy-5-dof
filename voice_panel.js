@@ -15,7 +15,7 @@
   css.textContent = [
     '.vchip{height:26px;line-height:24px;padding:0 10px;border:1px solid #3a3a3a;border-radius:3px;color:#8a8a8a;font-weight:600;font-size:11px;letter-spacing:.1em;white-space:nowrap}',
     '.vchip.g{border-color:#30d158;color:#30d158}.vchip.a{border-color:#ffb020;color:#ffb020}.vchip.w{border-color:#fff;color:#fff}.vchip.r{border-color:#d92d20;color:#ff6a5c}',
-    '.b.vsp{height:36px;line-height:34px}',
+    '.b.vsp{height:36px;line-height:34px;font-size:11px;letter-spacing:.04em}',
     '.b.vptt{height:104px;line-height:102px;font-size:15px}.b.vptt.on{background:#30d158;border-color:#30d158;color:#000}',
     '.vmt{background:#262626;border-radius:2px;overflow:hidden}.vmf{position:absolute;left:0;top:0;height:100%;width:0;background:#8a8a8a}.vmf.sp{background:#30d158}',
     '.vmn{position:absolute;top:0;width:2px;height:100%;background:#000;display:none}',
@@ -175,8 +175,10 @@
     o += '<div id="vlwhy" class="x" style="left:340px;top:284px;width:308px;height:18px;font-size:13px;line-height:18px;white-space:nowrap;overflow:hidden"></div>' +
       '<div id="vlev" class="x vcv f" style="left:340px;top:326px;width:308px;height:48px;font-size:13px;line-height:16px;overflow:hidden;white-space:pre"></div>';
     o += '<div id="vlplace" class="x" style="left:340px;top:304px;width:308px;height:18px;font-size:13px;line-height:18px;white-space:nowrap;overflow:hidden"></div>';
-    o += B('vsp', 'vperch', 16, 348, 62, 'Perch', ' id="vperch"');
-    each(SPOTS, function (n, i) { o += B('vsp', 'vspot', 82 + i * 66, 348, 62, n[1], ' id="vsp_' + n[0] + '" data-n="' + n[0] + '"'); });
+    // a tap saves where the arm is now as that pose or spot (it never goes there): "Save:" says so. 16..332, clear of #vlev (340)
+    o += '<div class="x f" style="left:16px;top:348px;width:42px;font-size:13px;line-height:36px">Save:</div>';
+    o += B('vsp', 'vperch', 62, 348, 50, 'Perch', ' id="vperch"');
+    each(SPOTS, function (n, i) { o += B('vsp', 'vspot', 117 + i * 55, 348, 50, n[1], ' id="vsp_' + n[0] + '" data-n="' + n[0] + '"'); });
     return '  ' + o;
   }
   var SPOTS = [['desk', 'Desk'], ['appy', 'Appy'], ['bench', 'Bench'], ['door', 'Door']];

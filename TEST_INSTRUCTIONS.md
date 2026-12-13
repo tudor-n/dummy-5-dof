@@ -596,9 +596,10 @@ Offline first: `test_life.py`, `test_gestures.py`, `test_life_server.py` and `te
 `N/N passed`. For the bench you need the camera on, a page open, Live on, the arm engaged on the perch, Appy
 running (banter) and DUMMY's mode Awake. Turn on **Chatty test** only if you want idle moves meanwhile.
 
-1. **Save the spots, from the perch.** Voice > Personality shows Perch / Desk / Appy / Bench / Door. For each spot
-   in turn: put him on the perch, jog only the base (and pitch) to face the direction, keep his markers in the
-   camera's view, tap its button. The button lights and the log says `Spot "<name>" saved here`. If the log says
+1. **Save the spots, from the perch.** Voice > Personality shows "Save:" then Perch / Desk / Appy / Bench / Door.
+   A tap saves the arm's pose as that spot (it never moves him there). For each spot in turn: put him on the
+   perch, jog only the base (and pitch) to face the direction, keep his markers in the camera's view, tap its
+   button. The button lights and the log says `Spot "<name>" saved here`. If the log says
    `Spot "<name>" not saved: the camera can't see his markers here`, it was refused: move less far, or turn the
    camera. With the camera off (or a joint relaxed) every save is refused: that's by design. Hold a lit button
    for a second: `Spot "<name>" cleared`, button off.
@@ -606,25 +607,33 @@ running (banter) and DUMMY's mode Awake. Turn on **Chatty test** only if you wan
    him face the Appy spot: the page must never say `the camera lost the markers`, and he must come back to the
    perch afterwards. If it does say it, the spot's markers are out of view: clear it and save it again with the
    markers visible. (A spot he can't see his markers at makes him hold there until the camera sees them.)
-3. **Places.** With Appy's camera on, walk: arrive at the door (first time that day: he looks at the door and
-   waves and perks; later, after 30 minutes away, the same), sit at the desk (small wave), stand at the workbench
-   (a perk, or a dance when he's lively), stand in the corner (a glance), leave (a sad droop, only when he likes
-   you). Standing still for minutes must not repeat anything (Appy's heartbeat). Before each move he looks toward
-   the spot at 60 °/s from the perch; with a spot unsaved he reacts from the perch. Afterwards his next idle move
-   eases him back to the perch.
+3. **Places.** With Appy's camera on, walk: arrive at the door the first time that day (he looks at the door,
+   waves and perks, bigger when he likes you); come back later after 30 minutes or more away (he waves and
+   perks toward where you are now: the desk spot at the desk, the bench spot at the workbench, the door only
+   when you are at the door); sit at the desk (small wave), stand at the workbench (a perk, or a dance when he's
+   lively), stand in the corner (a glance), leave (a sad droop, only when he likes you). Standing still for
+   minutes must not repeat anything (Appy's heartbeat). Before each move he looks toward the spot at 60 °/s from
+   the perch; with a spot unsaved he reacts from the perch. Afterwards his next idle move eases him back to the
+   perch. A place event that comes with a hand in view waits up to 10 s for the hand to go, then is dropped;
+   with any other reason to keep still (holding something, the controls just used, busy) it is dropped at once.
 4. **Hand during a look.** During a look or a mock, put a hand in view: he stops where he is, Appy gets a
    `report` with `ok: false`, `interrupted: true`, "..., but was stopped partway", and he eases back to the perch
    about 3 s after the hand has gone. Nothing of Appy's starts with a hand in view.
-5. **Tease and praise.** At a low grudge (praise him a few times), have Appy tease him: he shakes his head or
-   mocks at the Appy spot. Praise from Appy: a small pleased bounce. Scold him (several "bad boy") to raise the
-   grudge, then tease again: he turns his back (turn_back, with no look first), or mocks. One reaction per
-   minute at most: a second tease within 60 s changes his mood but nothing else.
+5. **Tease and praise.** Only Appy moves the grudge: each `appy_tease` raises it (+0.2), each `appy_praise`
+   lowers it (-0.15), and it halves every 2 hours. Your "good boy" and "bad boy" move only your score, never the
+   grudge. At a low grudge (the grudge bar near empty), have Appy tease him: he shakes his head, mocks, or turns
+   his back at the Appy spot. Praise from Appy: a small pleased bounce. To raise the grudge, have Appy tease him
+   several times (a minute apart, or the extra ones only raise the grudge), or from this computer:
+   `curl -s localhost:8080/appy/say -H 'Content-Type: application/json' -d '{"text":"what a golden retriever","intent":"appy_tease"}'`.
+   The higher the grudge, the more often he turns his back (turn_back, with no look first) or mocks rather than
+   shakes. One reaction per minute at most: a second tease within 60 s changes his mood but nothing else.
 6. **An Appy order at low and high grudge.** Low: `appy_own` "wave": a head tilt at Appy, then the wave. Middle
    grudge: the wave, slower, then a shake at Appy. High grudge: a refusal (shake or mock); Appy's `done` is
    `ok: false`, "refused: ...", and the report has `refused: true`. A relayed Tudor request ("Dummy, wave")
    is always plain.
 7. **Calm.** Set Appy to focus, or set quiet hours to include now: no comebacks, no attitude; an `appy_own` order
-   plays plainly. Place reactions (arrival, desk, corner, out) are 60 % size in both. At the workbench the two
+   plays plainly. Place reactions (the first arrival of the day, a return after 30 minutes or more away, desk,
+   corner, out) are 60 % size in both. At the workbench the two
    differ: in quiet hours he still perks or dances, at 60 %; in Appy's focus he only looks toward the bench
    and makes no gesture (that is not a bug). Appy's plain talk about him (`appy_about`) gives a head tilt
    at most once a minute, outside calm only.
@@ -635,8 +644,16 @@ running (banter) and DUMMY's mode Awake. Turn on **Chatty test** only if you wan
    dance, and the happy bar rises once.
 10. **The report line Appy says.** Appy says a short line from each `report` (`did`, `why`): "He turned his back
     on you because you teased him." A cut-short move reads "..., but was stopped partway".
-11. **The Personality page.** Tudor's place shows as "Tudor: at the bench" (or "Tudor: unknown" with no Appy or
-    no presence for 2 minutes). The buttons do not overlap the Chatty test switch, the mood bars or the note.
+11. **A pose a person placed stays set.** Jog him somewhere off the perch with the page (or say "Dummy, left"),
+    then: walk to another place, have Appy tease, praise or talk about him, and send an `appy_own` "Dummy, wave".
+    He doesn't move for any of them: the mood bars still change, the order answers `ok: false` "he's been put
+    somewhere by hand". Say "Dummy, nod" (yours) and he nods; afterwards he reacts again.
+12. **Holding something.** After a pick (he holds the object), an `appy_own` "Dummy, dance" answers `ok: false`
+    "holding something" and the gripper never opens; a tease changes only the mood. While a spoken pick waits
+    for your yes, an `appy_own` order answers `ok: false` "waiting for yes" and the question stays open.
+13. **The Personality page.** Tudor's place shows as "Tudor: at the bench" (or "Tudor: unknown" with no Appy or
+    no presence for 2 minutes). The spot row reads "Save:" before its buttons. The buttons do not overlap the
+    Chatty test switch, the mood bars, the level meter or the note.
 
 ---
 
