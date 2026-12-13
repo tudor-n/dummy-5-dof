@@ -6,7 +6,7 @@ The first part checks vertical_path() on its own. The second runs server.py's pi
 sequences against the real 50 Hz control loop, with a fake camera and serial port, and samples
 where the tool is every tick.
 """
-import asyncio, contextlib, copy, io, math, types
+import asyncio, contextlib, copy, io, math, time, types
 
 import server as sv
 import vision
@@ -145,6 +145,26 @@ def test_pick_goes_straight_down_and_up_and_holds_it():
         assert abs(tool(S.cur)[2] - hi) < 2.0
         assert S.cur[5] == 90.0 and S.tgt[5] == 90.0
     _run(go)
+
+
+def test_the_jaws_close_only_after_the_arm_has_stopped_for_pick_settle():
+    async def go(samples):
+        moved, closed, step = [None], [None], [0.0]
+        async def watch():
+            last, t_last = list(S.cur[:4]), time.monotonic()
+            while closed[0] is None:
+                now = time.monotonic(); step[0] = max(step[0], now - t_last); t_last = now
+                if max(abs(a - b) for a, b in zip(S.cur[:4], last)) > 1e-6: moved[0] = now
+                last = list(S.cur[:4])
+                if S.cur[5] == sv.V.s["grip_close"]: closed[0] = now
+                await asyncio.sleep(0.005)
+        w = asyncio.create_task(watch())
+        assert sv.start_pick(220.0, -40.0, None); await _finish(); await w
+        # Each event is seen up to one sampling step after it happened, so the measured gap can read
+        # short by up to the longest step (~5 ms; more on a loaded machine). Without the wait it is ~0.
+        assert step[0] < 0.1, step[0]
+        assert closed[0] - moved[0] >= 1.0 - step[0], (closed[0] - moved[0], step[0])
+    _run(go, pick_settle=1.0)
 
 
 def test_pick_refuses_without_moving_where_it_cannot_go_straight_down():

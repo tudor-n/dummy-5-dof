@@ -512,7 +512,9 @@ async def run_path(path, z_table):
             S.slow = PICK_SLOW_DPS if z - z_table <= PICK_SLOW_MM else 0.0
             S.tgt[:4] = list(servo)
             last = i == len(path) - 1
-            if not await arrive(tol=0.8 if last else 2.0, pause=0.3 if last else 0.0): return False
+            # the last waypoint waits for the command to stop altogether (the loop eases in for ~0.35 s
+            # after 0.8 deg, and snaps under 0.1), so a wait counted from here - pick_settle - starts with it still
+            if not await arrive(tol=0.1 if last else 2.0, pause=0.0): return False
         return True
     finally:
         S.slow = 0.0
@@ -629,6 +631,10 @@ async def pick_seq(x, y, closing, name="", bring=False):
         if not await arrive(): log("PICK stopped before it got over the object", "warn"); return
         log(path_log("descend", path, True))
         if not await run_path(path[::-1], tz): log("PICK stopped on the way down", "warn"); return
+        # arrive() knows where the arm was told to be, not where it is: the servos lag the command,
+        # so give them pick_settle to really get down before the jaws close
+        await asyncio.sleep(max(0.0, float(s.get("pick_settle", 0.5))))
+        if not S.live: log("PICK stopped at the bottom", "warn"); return
         grip_now(s["grip_close"]); log("closing gripper"); await asyncio.sleep(1.5)
         S.held = {"x": x, "y": y, "name": name}
         log(path_log("lift", path, False))
