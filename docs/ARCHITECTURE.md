@@ -617,7 +617,9 @@ allow it (it waits up to `PLACE_WAIT_S` = 10 s for a free hand, then is dropped)
 wave and a perk (and a nod when he's in a good mood) from the door spot; back after 30 minutes or more away, the
 same toward where Tudor is now; at the desk a small wave, at the bench a perk (a dance when his energy is high),
 at the corner a glance, going out a sad droop (only with a positive score). A corner or "out" while he is at rest
-gives nothing (a droop needs him up). Quiet hours and Appy's focus keep these, at `CALM_SIZE` = 0.6 of their size.
+gives nothing (a droop needs him up). In quiet hours and in Appy's focus (calm) every place reaction above runs at `CALM_SIZE` = 0.6 of its size (arrival,
+long away, desk, corner, out), with one exception: **at the bench in Appy's focus he makes no gesture**, he only
+looks toward the bench spot (in quiet hours the bench reaction still runs, at 0.6).
 
 **Spots.** A spot is a direction he looks toward: a base angle and a pitch, saved in `config.json` under `spots`
 (`desk`, `appy`, `bench`, `door`). The Personality page's buttons send `setspot` (tap) and `clearspot` (hold 0.7 s);

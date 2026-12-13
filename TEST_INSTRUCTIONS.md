@@ -624,7 +624,9 @@ running (banter) and DUMMY's mode Awake. Turn on **Chatty test** only if you wan
    `ok: false`, "refused: ...", and the report has `refused: true`. A relayed Tudor request ("Dummy, wave")
    is always plain.
 7. **Calm.** Set Appy to focus, or set quiet hours to include now: no comebacks, no attitude; an `appy_own` order
-   plays plainly; place reactions are smaller (60 %). Appy's plain talk about him (`appy_about`) gives a head tilt
+   plays plainly. Place reactions (arrival, desk, corner, out) are 60 % size in both. At the workbench the two
+   differ: in quiet hours he still perks or dances, at 60 %; in Appy's focus he only looks toward the bench
+   and makes no gesture (that is not a bug). Appy's plain talk about him (`appy_about`) gives a head tilt
    at most once a minute, outside calm only.
 8. **The brake and dry run.** Tease twice within a minute: one comeback. Turn voice **Dry run** on: Appy's words
    change the mood bars but nothing moves, and Appy's orders answer `ok: false`. With life off, or the camera
