@@ -524,6 +524,14 @@ def path_log(who, path, down):
     return (f"{who}: straight {'down' if down else 'up'} from z {a[0]:.0f} to {b[0]:.0f} through {len(path)} "
             f"waypoints, tool pitch {a[1]:.0f} -> {b[1]:.0f}")
 
+async def grip_for(v, secs):
+    """Drive the gripper at v for secs, then brake it (unless something else changed it meanwhile).
+    Braked however it ends, cancelled included: a 360 servo left driving stalls in its stop."""
+    grip_now(v)
+    try: await asyncio.sleep(max(0.0, secs))
+    finally:
+        if S.tgt[5] == clamp(float(v), 0, 180): S.tgt[5] = S.cur[5] = 90.0
+
 def grip_now(v):
     """Set the 360 gripper's command at once, target and current, as the brake always has. It is a
     speed, not a position: ramped under the speed slider like a joint, a timed pulse spends its time
@@ -595,7 +603,7 @@ async def place_seq(back=False):
         try: ok = await run_path(path[::-1], tz)
         finally: S.tgt[5] = S.cur[5] = 90.0
         if not ok: log(f"{what.capitalize()}: stopped on the way down", "warn"); return
-        grip_now(s["grip_open"]); log("opening gripper"); await asyncio.sleep(1.0)
+        log("opening gripper"); await grip_for(s["grip_open"], float(s.get("grip_open_s", 1.5)))
         S.held = None; S.tgt[5] = S.cur[5] = 90.0
         await run_path(path, tz)
         log(f"{what.capitalize()}: done", "ok")
@@ -654,18 +662,22 @@ async def pick_seq(x, y, closing, name="", bring=False):
             if path is None:
                 log("PICK refused: the tool can't go straight down onto that spot from hover. Try moving the object "
                     "nearer the middle of the reach, or a lower hover or a different pick pitch.", "err"); return
-            grip_now(s["grip_open"]); drove = True; S.tgt[4] = roll
-            await asyncio.sleep(0.8)
-            S.tgt[:4] = list(path[-1][2])
-            log(f"hover: over ({x:.1f}, {y:.1f}) at z {hover:.0f}, tool pitch {path[-1][1]:.0f}")
-            if not await arrive(): log("PICK stopped before it got over the object", "warn"); return
+            # open for grip_open_s while it turns the jaws and goes over the object, then brake: open used
+            # to keep driving until the jaws closed, stalled in their open stop for the whole approach
+            drove = True; opener = asyncio.create_task(grip_for(s["grip_open"], float(s.get("grip_open_s", 1.5))))
+            try:
+                S.tgt[4] = roll; S.tgt[:4] = list(path[-1][2])
+                log(f"hover: over ({x:.1f}, {y:.1f}) at z {hover:.0f}, tool pitch {path[-1][1]:.0f}")
+                if not await arrive(): log("PICK stopped before it got over the object", "warn"); return
+                await opener                                  # fully open before going down
+            finally: opener.cancel()
             log(path_log("descend", path, True))
             if not await run_path(path[::-1], tz): log("PICK stopped on the way down", "warn"); return
             # arrive() knows where the arm was told to be, not where it is: the servos lag the command,
             # so give them pick_settle to really get down before the jaws close
             await asyncio.sleep(max(0.0, float(s.get("pick_settle", 0.5))))
             if not S.live: log("PICK stopped at the bottom", "warn"); return
-            grip_now(s["grip_close"]); log("closing gripper"); await asyncio.sleep(1.5)
+            grip_now(s["grip_close"]); log("closing gripper"); await asyncio.sleep(float(s.get("grip_close_s", 1.5)))
             S.held = {"x": x, "y": y, "name": name}
             log(path_log("lift", path, False))
             if not await run_path(path, tz): log("PICK stopped on the way up", "warn"); return

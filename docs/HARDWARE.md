@@ -178,6 +178,15 @@ gripper value is 100, which for this servo means "open slowly", not a position. 
 it drove the jaws into their stop and stalled there until STOP. So the Start pose button (and
 "Dummy, start pose") and turning Live on both put the gripper on the 90 brake instead.
 
+Picks time the gripper instead of positioning it. Open drives `grip_open` for `grip_open_s`
+(1.5 s) and then brakes; close drives `grip_close` for `grip_close_s` (1.5 s) and keeps squeezing
+through the lift. Before, a pick's open kept driving until the jaws closed, so the servo sat
+stalled in its open stop for the whole approach, several seconds every pick. Put down opens for
+`grip_open_s` as well. **Measure `grip_open_s` once:** close the jaws fully (hold Close until
+they stop), then hold Open with a stopwatch running, and stop it when they reach the end of
+travel. Set *Gripper open* seconds (Camera → Setup → Pick settings) to that plus 0.2 s. Shorter,
+and a pick may come down with the jaws half open; much longer stalls the servo at every pick.
+
 ## Tool centre point
 
 The point the gripper actually grasps with is **not** the end of link 3, and it is **not**
