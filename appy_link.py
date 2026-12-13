@@ -18,6 +18,7 @@ import collections
 import json
 import re
 import threading
+import uuid
 import time
 
 APPY_ALIVE_S = 8.0      # Appy counts as there this long after its last poll (it polls every <= 5 s)
@@ -57,6 +58,7 @@ class Link:
         self.last_seen = None
         self.mode = "banter"
         self.seq = 0
+        self.boot = uuid.uuid4().hex[:12]   # new per process: seq starts over on a restart, this says so
         self.feed = collections.deque(maxlen=300)
         self.jobs = {}                      # id -> {"cmd", "line", "lvl"} while running
         self.next_job = 0

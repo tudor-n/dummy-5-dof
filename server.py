@@ -2447,7 +2447,7 @@ def appy_state():
             "life_mode": life_mode(), "pose": pose, "own_move": own, "life_chatty": life_chatty(),
             "held": (S.held["name"] or "something") if S.held else None,
             "voice_mode": HEAR.s["mode"] if HEAR is not None else "unavailable",
-            "appy_mode": APPY.mode, "seq": APPY.seq}
+            "appy_mode": APPY.mode, "seq": APPY.seq, "boot": APPY.boot}
 
 def _appy_json(d, status=200): return web.json_response(d, status=status, headers={"Cache-Control": "no-store"})
 
@@ -2632,7 +2632,7 @@ async def appy_events(req):
     if since > APPY.seq: since = 0                 # DUMMY restarted since Appy last read: start over
     got = await APPY.wait(since, wait)
     APPY.seen(mode)
-    return _appy_json({"seq": APPY.seq, "events": got})
+    return _appy_json({"seq": APPY.seq, "boot": APPY.boot, "events": got})
 
 def add_appy_routes(app):
     app.router.add_get("/appy/state", appy_state_handler)
