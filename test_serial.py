@@ -10,6 +10,7 @@ server.py --wifi reaches it.
 import hashlib
 import hmac
 import os
+import select
 import socket
 import tempfile
 import threading
@@ -120,6 +121,15 @@ class FakeArm:
                 self.lines.append(ln)
                 if ln == b"GET": self.conn.sendall(self.reply)
 
+    def release(self):
+        """Close an arm nobody connected to. Its thread is waiting in accept(): connect once so it
+        returns, then close. Closing the listening socket alone leaves the thread to accept on
+        whatever socket gets the same file number next, the next test's arm, and steal its client."""
+        with socket.create_connection(self.ls.getsockname(), timeout=2):
+            t = time.time()
+            while self.conn is None and time.time() - t < 5: time.sleep(0.01)
+        self.ls.close()
+
     def drop(self):
         try: self.conn.shutdown(socket.SHUT_RDWR)
         except OSError: pass
@@ -144,7 +154,28 @@ def test_without_a_key_wifi_refuses_to_connect():
     try: S.connect_serial(arm.url, wait=2.0)
     except S.serial.SerialException as e: assert "isn't paired" in str(e)
     else: raise AssertionError("expected SerialException")
-    finally: arm.ls.close(); armlink.save_key(KEY)
+    finally: arm.release(); armlink.save_key(KEY)
+    assert arm.authed is None                             # no login came
+
+
+def test_a_challenge_that_comes_before_open_finishes_is_not_lost():
+    # The arm sends its challenge the moment it accepts; here it is in before pyserial's open() is
+    # done (as when this process is slow to be scheduled), and open() used to empty the input buffer.
+    from serial.urlhandler import protocol_socket
+    connect = protocol_socket.socket.create_connection
+    def connect_then_wait(*a, **k):
+        sock = connect(*a, **k)
+        select.select([sock], [], [], 2.0)                # the challenge is in
+        return sock
+    armlink.save_key(KEY)
+    arm = FakeArm(reply=b"S 1 2 3 4 5 6 E1\n")
+    protocol_socket.socket.create_connection = connect_then_wait
+    try:
+        t = time.time()
+        ser, pose = S.connect_serial(arm.url, wait=3.0)
+        assert pose == [1, 2, 3, 4, 5, 6] and time.time() - t < 2.0
+        ser.close()
+    finally: protocol_socket.socket.create_connection = connect; arm.drop()
 
 
 def test_a_revoked_key_is_refused():
@@ -183,11 +214,99 @@ def test_a_dropped_wifi_link_shows_as_lost():
     S.S.port = None
 
 
+def wifi_session():
+    """A logged-in WiFi link, Live on, as the server holds it while driving the arm."""
+    armlink.save_key(KEY)
+    arm = FakeArm()
+    ser, _ = S.connect_serial(arm.url, wait=3.0)
+    S.S.ser = ser; S.S.port = arm.url; S.S.live = True
+    return arm
+
+
+def test_a_link_that_drops_while_the_arm_is_idle_shows_as_lost():
+    # The arm sits at its target, so nothing is written: only the reader sees the arm hang up.
+    arm = wifi_session()
+    arm.drop()
+    t = time.time()
+    while S.S.ser is not None and time.time() - t < 3:
+        S.check_link(); time.sleep(0.05)
+    assert S.S.ser is None and S.S.live is False
+    S.S.port = None
+
+
+def test_a_failed_limits_write_shows_as_lost():
+    # Limits and relax are written outside serial_send: a dead link found there must count as lost too,
+    # or the UI keeps showing the arm connected and the reconnect never starts.
+    real = S.start_reader
+    S.start_reader = lambda ser: None     # only the write may notice, here
+    try: arm = wifi_session()
+    finally: S.start_reader = real
+    arm.drop()
+    t = time.time()
+    while S.S.ser is not None and time.time() - t < 3:
+        S.push_limits(); time.sleep(0.05)
+    assert S.S.ser is None and S.S.live is False
+    S.S.port = None
+
+
+def end_session(arm):
+    if S.S.ser is not None: S.S.ser.close()
+    S.S.ser = None; S.S.port = None; S.S.live = False
+    arm.drop()
+
+
+def for_a_while(secs, *steps):
+    t = time.time()
+    while time.time() - t < secs:
+        for step in steps: step()
+        time.sleep(0.05)
+    time.sleep(0.1)     # let the last line arrive
+
+
+def test_an_idle_wifi_link_is_checked_about_once_a_second():
+    # An arm that dies without a word (power cut) shows only once something is written to it: an idle
+    # link is sent GET, which then goes unacknowledged and fails within TCP_USER_TIMEOUT.
+    arm = wifi_session(); arm.lines.clear()
+    try:
+        for_a_while(1.6, S.link_heartbeat)
+        assert arm.lines.count(b"GET") == 1
+    finally: end_session(arm)
+
+
+def test_a_busy_wifi_link_gets_no_extra_get():
+    arm = wifi_session(); arm.lines.clear()
+    try:
+        for_a_while(1.6, lambda: S.serial_send([90] * 6), S.link_heartbeat)
+        assert b"GET" not in arm.lines and arm.lines
+    finally: end_session(arm)
+
+
+def test_a_usb_link_gets_no_heartbeat():
+    # A pulled cable already fails the reader at once.
+    fake = FakePort(); S.S.ser = fake; S.S.port = "/dev/fake"
+    try:
+        for_a_while(1.3, S.link_heartbeat)
+        assert fake.writes == []
+    finally: S.S.ser = None; S.S.port = None
+
+
+def test_a_lost_link_is_reported_in_the_ui_log():
+    arm = wifi_session(); S.NEWLOGS.clear()
+    arm.drop()
+    t = time.time()
+    while S.S.ser is not None and time.time() - t < 3:
+        S.check_link(); time.sleep(0.05)
+    assert any(e["lvl"] == "warn" and "link lost" in e["msg"] for e in S.NEWLOGS), S.NEWLOGS
+    S.S.port = None
+
+
 def test_an_unreachable_arm_raises_serial_exception():
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]; s.close()   # nothing listens here
-    try: S.connect_serial(f"socket://127.0.0.1:{port}", wait=1.0)
-    except S.serial.SerialException: pass
-    else: raise AssertionError("expected SerialException")
+    s = socket.socket(); s.bind(("127.0.0.1", 0)); port = s.getsockname()[1]   # held, so nothing else
+    try:                                                                         # can listen here
+        try: S.connect_serial(f"socket://127.0.0.1:{port}", wait=1.0)
+        except S.serial.SerialException: pass
+        else: raise AssertionError("expected SerialException")
+    finally: s.close()
 
 
 if __name__ == "__main__":

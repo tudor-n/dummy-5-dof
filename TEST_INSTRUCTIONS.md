@@ -509,7 +509,9 @@ puzzled head tilt and a rising "hm?".
 4. Start it with no arm on USB and no `--wifi` (or open the desktop app): it should find
    `dummy.local` by itself.
 5. Link loss: switch the router off, or take the laptop out of range, while Live is on. Within
-   ~3 s the UI shows **link lost** and Live goes off. The arm holds its last pose meanwhile (the ESP32
+   ~4 s the UI shows **link lost**, Live goes off and the log says `Arm link lost (...)`. Do it
+   once while jogging and once with the arm sitting still: an idle link is checked every second,
+   so it must not keep showing connected. The arm holds its last pose meanwhile (the ESP32
    is still powered), so do this with the gripper braked. Router back: it reconnects by itself,
    Live off.
 6. Restart the ESP32 (unplug the charger) while the server runs: same as 5, and it comes back.
