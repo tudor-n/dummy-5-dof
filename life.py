@@ -348,7 +348,9 @@ class Life:
         self._appy_at = self.clock()
         if g >= 0.6:
             n = self.rng.choice(("shake", "mock"))
-            return self._at_appy((n,), ctx, "refused and %s at you" % ("shook his head" if n == "shake" else "mocked you"), why)
+            b = self._at_appy((n,), ctx, "refused and shook his head at you" if n == "shake" else "refused and mocked you", why)
+            b.report["refused"] = True       # Appy's order not done: the server ends its job not ok
+            return b
         when, names = self._pick(reaction)
         size = 0.7 if when == "low" else 1.0
         if g >= 0.3:

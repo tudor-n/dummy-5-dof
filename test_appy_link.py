@@ -475,6 +475,9 @@ def test_appys_own_words_are_never_orders_and_its_own_orders_only_gestures():
         assert not r["ok"] and "gestures" in r["result"], r
         assert S.tgt == START and S.pick_task is None                  # nothing moved
         r = await _post(c, "/appy/say", {"text": "Dummy, wave", "intent": "appy_own"})
+        assert r["cmd"] == "hello" and not r["ok"] and "no hand check" in r["result"], r   # no life: nothing would stop it
+        assert S.tgt == START and S.voice_task is None
+        r = await _post(c, "/appy/say", {"text": "Dummy, wave"})                     # Tudor's ask, relayed: as before
         assert r["ok"] and r["cmd"] == "hello", r
         async def hook(text, intent, m): got.append((intent, m["kind"], m.get("refused_cmd"))); return "rolled his eyes", True
         sv.APPY_ON_UNMATCHED = hook

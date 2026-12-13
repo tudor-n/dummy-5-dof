@@ -426,6 +426,14 @@ def test_appy_own_order_attitude_follows_the_grudge():
     L, b = _own(4)                                            # >= 0.6: refused
     assert L.mood.grudge_now() >= 0.6 and b.kind == "seq" and b.spot == "appy"
     assert b.names in (("shake",), ("mock",)) and b.report["did"].startswith("refused")
+    assert b.report.get("refused") is True                    # the server reads this, not the words
+    assert b.report["did"] == {"shake": "refused and shook his head at you", "mock": "refused and mocked you"}[b.names[0]]
+    L, b = _own(2); assert "refused" not in b.report          # done with attitude: not a refusal
+    L, b = _own(0); assert "refused" not in b.report
+    for seed in range(20):                                    # either refusal, its own words
+        L, b = _own(4); L.rng = random.Random(seed); L._appy_at = None
+        b = L.react("hello", ctx(), intent="appy_own")
+        assert b.report["refused"] and b.report["did"] in ("refused and shook his head at you", "refused and mocked you"), b.report
 
 def test_appy_own_order_is_plain_in_focus():
     for g in (0, 2, 4):

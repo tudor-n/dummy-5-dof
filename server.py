@@ -1897,8 +1897,18 @@ async def voice_act(cmd, say, arg=None, ev=None):
     if not S.clients: return "refused: no page is open", False
     # a reaction cancels what is running only if it will really move, and never a relax fold
     if cmd in GESTURE_FOR or cmd == "trick":
-        if LIFE is not None: return await life_react(cmd, intent=ev.get("intent") if ev else None)
-        return await voice_gesture(GESTURE_FOR.get(cmd) or random.choice(("nod", "shake", "wave", "bow", "dance")), spoken=True)
+        own = ev is not None and ev.get("intent") == "appy_own"
+        if own:                 # Appy's own idea: never with a hand in view, and a hand stops it (as his own moves)
+            why = appy_own_gate(time.time())
+            if why: S.gesture_last = f"didn't move: {why}"; return S.gesture_last, False
+        if LIFE is None:
+            return await voice_gesture(GESTURE_FOR.get(cmd) or random.choice(("nod", "shake", "wave", "bow", "dance")), spoken=True)
+        before = S.voice_task
+        r = await life_react(cmd, intent=ev.get("intent") if ev else None)
+        t = S.voice_task
+        if own and r[1] and t is not before and t is not None and not t.done():
+            S.life_task = t; S.life_move = True     # watched as his own: life_tick halts it for a hand, then eases back
+        return r
     if fn is not None:
         S.life_resume = False                              # what he is told wins over easing back to the perch
         if LIFE is not None: LIFE.touch()                  # any real command is company
@@ -2065,12 +2075,23 @@ def life_gates(now):
     if S.held: return "holding something"
     if S.voice_task and not S.voice_task.done(): return "busy"
     if S.creep or max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) > 1.0: return "the arm is moving"
+    return life_near(now)
+
+def life_near(now):
+    """The part of life_gates() about Tudor's hands: '' when no hand is near and the check could see one."""
     if now - S.manual_at < LIFE_HUSH_S: return "you touched the controls"
     seen = life_sight(now)
     if seen == "blind": return "can't see hands"
     if seen == "away": return "the camera can't see the markers around him"
     if seen == "hand" or now - S.hand_at < HAND_CLEAR_S: return "a hand is in view"
     return ""
+
+def appy_own_gate(now):
+    """Why a move of Appy's own idea (appy_own) may not start now, or ''. Appy never moves the arm near Tudor's
+    hands: as with his own moves, not with a hand in view, nor blind, nor in the hush after the controls; and only
+    while life runs (life_tick is what stops it when a hand comes, so without it nothing would)."""
+    if LIFE is None or life_mode() == "off": return "life is off, so no hand check would stop it"
+    return life_near(now)
 
 def life_place():
     """Where Tudor is, as Appy last said (POST /appy/presence); "unknown" when it never did or that is stale."""
@@ -2157,20 +2178,19 @@ def life_report(b, ok):
     Cut short (a hand, STOP, anything that cancelled it), it says so."""
     r = b.report
     if not r: return
-    did = r.get("did", "") if ok else f"started to {r.get('did', '')} but was stopped"
+    did = r.get("did", "") if ok else f"{r.get('did', '')}, but was stopped partway"
     APPY.push("report", did=did, why=r.get("why", ""), at=r.get("at", "appy"),
               mood=LIFE.mood_brief() if LIFE is not None else None, ok=bool(ok), interrupted=not ok)
 
 async def life_seq(b):
     """life_seq_steps(b), and then its report for Appy (R3: here, once, however it ends: a cancel in the rise or
-    the look arrives as CancelledError, reported and re-raised). A refusal of Appy's order that played out is
-    not a success for Appy's job: Outcome("refused: <did>", False) (R2)."""
+    the look arrives as CancelledError, reported and re-raised). A refusal of Appy's order (report "refused")
+    that played out is not a success for Appy's job: Outcome("refused: <did>", False) (R2)."""
     try: out = await life_seq_steps(b)
     except asyncio.CancelledError:
         life_report(b, False); raise
     life_report(b, out.ok)
-    did = b.report.get("did", "") if b.report else ""
-    if out.ok and did.startswith("refused"): return Outcome(f"refused: {did}", False)
+    if out.ok and b.report and b.report.get("refused"): return Outcome(f"refused: {b.report.get('did', '')}", False)
     return out
 
 async def life_seq_steps(b):
@@ -2294,10 +2314,10 @@ async def life_react(reaction, intent=None):
     return await voice_gesture(b.names[0], spoken=True, size=b.size, tempo=b.tempo, frames=b.frames)
 
 def life_answer(b):
-    """Appy's own order answered with attitude (Life.react's "seq"): life_seq as the voice task. Not his own move
-    (an answer, as a spoken gesture is), so appy_watch reports its Outcome. Checked first, as voice_gesture
-    checks: never over a relax fold or another gesture, never while the arm is still moving; his own move gives
-    way (held where it is)."""
+    """Appy's own order answered with attitude (Life.react's "seq"): life_seq as the voice task, so appy_watch
+    reports its Outcome (voice_act then has life_tick watch it for hands, as his own moves). Checked first, as
+    voice_gesture checks: never over a relax fold or another gesture, never while the arm is still moving; his own
+    move gives way (held where it is)."""
     def no(text): S.gesture_last = text; return text, False
     why = gesture_check()
     if why: return no(f"didn't answer: {why}")
@@ -2359,6 +2379,7 @@ async def life_rise_then(b):
         log(f"Voice: got up and {r}" if ok else f"Voice: got up, but {r}", "ok" if ok else "warn")
         if not ok: return Outcome(f"got up, but {r}", False)
         g = S.voice_task
+        if S.life_task is asyncio.current_task(): S.life_task = g       # Appy's own order: its gesture is watched too
         if g is not None and g is not asyncio.current_task(): await asyncio.wait([g])
         if g is not None and g.cancelled() or not S.live:
             return Outcome(f"got up, but was stopped before he could {gestures.VERB[b.names[0]]}", False)

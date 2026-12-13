@@ -1475,7 +1475,7 @@ def test_appy_own_wave_with_a_high_grudge_is_refused_with_a_shake_and_reported()
         try:
             r = await _appy(sv.appy_say, {"text": "Dummy, wave", "intent": "appy_own"})
             assert r["ok"] and r["pending"], r
-            assert not sv.life_owns()                                              # an answer, not his own move
+            assert sv.life_owns()                                                  # watched as his own: a hand stops it
             e = await _appy_done(r["id"])
         finally: undo()
         assert not e["ok"] and e["result"] == "refused: refused and shook his head at you", e
@@ -1516,11 +1516,82 @@ def test_a_hand_during_a_mock_reports_interrupted():
             await asyncio.sleep(0.5)
             (e,) = _reports()
             did = "did it, with a tilt toward you first" if phase == "answer" else "mocked you"
-            assert e["did"] == f"started to {did} but was stopped" and e["at"] == "appy", (phase, e)
+            assert e["did"] == f"{did}, but was stopped partway" and e["at"] == "appy", (phase, e)
             assert e["ok"] is False and e["interrupted"] is True and "grudge" in e["mood"], (phase, e)
             if phase == "answer":
                 d = [x for x in sv.APPY.events_since(0) if x["kind"] == "done" and x["id"] == r["id"]]
                 assert d and not d[0]["ok"], d
+        _with_appy(go, life_mode="dozing", idle_every=600.0)
+
+
+def test_appy_own_never_starts_with_a_hand_in_view_plain_or_with_attitude():
+    """Appy never moves the arm near Tudor's hands: its own order, with attitude or plain (Appy in focus), is
+    refused with a hand in view (and for 3 s after), blind, or with life off. Tudor's ask relayed by Appy is not."""
+    for how in ("attitude", "plain", "life off"):
+        async def go(how=how):
+            _appy_on(); clk = _Clock(); ht = _alive(clk); S.speed = 120.0; _spot("appy", 50.0)
+            if how == "plain": sv.APPY.seen("focus")                              # focus: no attitude
+            async def own(): return await _appy(sv.appy_say, {"text": "Dummy, wave", "intent": "appy_own"})
+            if how == "life off":
+                r = await own()
+                assert not r["ok"] and "no hand check" in r["result"] and _idle() and S.cur == START, r
+            else:
+                ht.hand = True; await asyncio.sleep(0.3)
+                r = await own()
+                assert not r["ok"] and "a hand is in view" in r["result"] and _idle() and S.cur == START, r
+                ht.hand = False; await asyncio.sleep(0.3)
+                r = await own()
+                assert not r["ok"] and "a hand is in view" in r["result"] and _idle(), r   # gone, but not 3 s yet
+                S.hand_at = time.time() - sv.HAND_CLEAR_S - 0.1
+                ht.fresh = False; ht.latest = finger.Observation(time.time() - 2.0)
+                r = await own()
+                assert not r["ok"] and "can't see hands" in r["result"] and _idle(), r
+                ht.fresh = True; await asyncio.sleep(0.3)
+                if how == "plain": sv.APPY.seen("focus")
+                r = await own(); assert r["ok"], r                               # all clear: it goes
+                assert (await _appy_done(r["id"]))["ok"]
+                assert not _reports() if how == "plain" else len(_reports()) == 1, _reports()
+                ht.hand = True; await asyncio.sleep(0.3)
+            assert await _wait(_idle, 15), S.cur
+            r = await _appy(sv.appy_say, {"text": "Dummy, wave"})                # Tudor's ask, relayed: as before
+            assert r["ok"], r
+            assert (await _appy_done(r["id"]))["ok"]
+        _with_appy(go, life_mode="off" if how == "life off" else "dozing", idle_every=600.0)
+
+
+def test_a_hand_mid_appy_own_stops_it_and_he_eases_back():
+    """A hand coming into view during Appy's own order stops it where it is, as it stops his own moves: the job
+    ends not ok, an attitude's report says it was stopped, and once the hand has gone 3 s he eases back."""
+    for how in ("attitude", "plain", "plain at rest", "plain after rising"):
+        async def go(how=how):
+            sv.LOGQ.clear()
+            _appy_on(); clk = _Clock(); ht = _alive(clk); S.speed = 120.0
+            _spot("appy", 60.0); spot = sv.spot_servos("appy"); perch = sv.perch_servos()
+            rest = _rest(); rest_z = sv.fk(rest, S.cfg)[0][-1][2]
+            if how != "attitude": sv.APPY.seen("focus")                           # focus: a plain wave
+            if how.startswith("plain a"): S.cur, S.tgt = list(rest), list(rest)
+            r = await _appy(sv.appy_say, {"text": "Dummy, wave", "intent": "appy_own"})
+            assert r["ok"] and r["pending"], r
+            if how == "attitude": assert await _wait(lambda: abs(S.cur[0] - START[0]) > 10.0, 5), S.cur      # the look
+            elif how != "plain at rest":                                                                   # the wave
+                assert await _wait(lambda: S.gesture is not None and _off(START[:5]) > 1.5, 20), S.cur
+            else: assert await _wait(lambda: _tip() > rest_z + 15.0, 10), _tip()                            # the rise
+            ht.hand = True
+            e = await _appy_done(r["id"], 2.0)
+            assert not e["ok"], e
+            assert await _wait(lambda: S.gesture is None and _idle(), 1.0) and max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) < 1.0, (S.tgt, S.cur)
+            held = list(S.cur); await asyncio.sleep(0.5)
+            assert _off(held[:5]) < 0.2 and _off(perch) > 1.0 and _logged("Life: a hand came close, stopped"), (held, S.cur)
+            if how == "attitude":
+                (rep,) = _reports()
+                assert rep["did"] == "did it, with a tilt toward you first, but was stopped partway", rep
+                assert rep["ok"] is False and rep["interrupted"] is True, rep
+            ht.hand = False; await asyncio.sleep(0.3)
+            assert _off(held[:5]) < 0.2, S.cur                                     # gone, but not 3 s yet
+            S.hand_at = time.time() - sv.HAND_CLEAR_S - 0.1
+            assert await _wait(lambda: not _idle(), 2), S.life_why
+            assert await _wait(lambda: _idle() and _off(perch) < 0.5, 20), S.cur
+            assert sv.life_pose() == "perch" and _off(spot) > 5.0
         _with_appy(go, life_mode="dozing", idle_every=600.0)
 
 
