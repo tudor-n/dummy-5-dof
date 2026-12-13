@@ -488,6 +488,18 @@ def test_appys_own_words_are_never_orders_and_its_own_orders_only_gestures():
     assert got and got[0][0] == "appy_praise" and got[0][1] == "unknown", got
 
 
+def test_a_line_about_him_is_talk_never_an_order():
+    """appy_about: Appy talking about DUMMY. Even with a command phrase in it, it is never acted on."""
+    async def go(c):
+        r = await _post(c, "/appy/say", {"text": "Dummy could pick up the pliers", "intent": "appy_about"})
+        assert r["cmd"] == "pick", r                                   # it did read as a command...
+        assert not r["ok"] and "not an order" in r["result"], r       # ...and it is not one
+        r = await _post(c, "/appy/say", {"text": "Dummy could pick up the pliers if he tried", "intent": "appy_about"})
+        assert not r["ok"] and r["kind"] == "unknown", r
+        assert S.tgt == START and S.pick_task is None and S.held is None
+    _run(go, live=True, limp=0)
+
+
 def test_only_this_computer():
     assert sv._appy_local(type("R", (), {"remote": "127.0.0.1"})())
     assert not sv._appy_local(type("R", (), {"remote": "192.168.0.40"})())

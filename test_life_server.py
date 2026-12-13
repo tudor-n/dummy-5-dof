@@ -16,7 +16,7 @@ def _life(): return life.Life(wall=_NOON, rng=random.Random(0))
 
 
 _KEEP = ("life_move", "manual_at", "life_why", "hand_at", "life_task", "life_resume", "held", "voice_ask", "slow", "speed",
-         "rise_task", "life_placed", "voice_undo")
+         "rise_task", "life_placed", "voice_undo", "life_fed")
 
 
 def _run(scenario, **hear):
@@ -28,7 +28,7 @@ def _run(scenario, **hear):
         if sv.LIFE_PATH.parent == sv.HERE: sv.LIFE_PATH = pathlib.Path(d) / "life_state.json"   # unless the test chose one
         sv.CFG_PATH = pathlib.Path(d) / "config.json"
         S.manual_at, S.hand_at, S.held, S.voice_ask, S.life_task, S.life_resume = 0.0, 0.0, None, None, None, False
-        S.rise_task, S.life_placed = None, False
+        S.rise_task, S.life_placed, S.life_fed = None, False, {}
         try: return TG._run(scenario, **hear)
         finally:
             for k, v in saved.items(): setattr(S, k, v)
@@ -1347,6 +1347,290 @@ def test_a_jittered_mirrored_turn_back_never_leaves_the_joint_limits():
         assert max(s[0] for s in sent) > 145.0, max(s[0] for s in sent)     # it did swing toward that end
     _run(go, life_mode="dozing", idle_every=600.0, gesture_size=1.5)
     assert all(seen.values()), seen
+
+
+# --------------------------------------------------------------------------- presence and Appy reach his life (Parts B, C)
+
+def _hooked(go, **hear):
+    """_with_appy, with Appy's presence and words wired into his life as voice_boot wires them."""
+    saved = (sv.APPY_ON_PRESENCE, sv.APPY_ON_UNMATCHED)
+    sv.APPY_ON_PRESENCE, sv.APPY_ON_UNMATCHED = sv.life_presence, sv.life_appy_said
+    try: _with_appy(go, **hear)
+    finally: sv.APPY_ON_PRESENCE, sv.APPY_ON_UNMATCHED = saved
+
+
+def _reports(): return [e for e in sv.APPY.events_since(0) if e["kind"] == "report"]
+
+
+def _seed(first):
+    """A seed whose rng.choice(("shake", "mock")) comes out `first` (a refusal's first draw)."""
+    return next(s for s in range(100) if random.Random(s).choice(("shake", "mock")) == first)
+
+
+def test_presence_reaches_life_and_a_bench_arrival_greets():
+    async def go():
+        _appy_on(); clk = _Clock(); _alive(clk); S.speed = 120.0
+        _spot("bench", 40.0); bench = sv.spot_servos("bench")
+        started, real = [], sv.life_start
+        def spy(b): started.append(b); return real(b)
+        sv.life_start = spy
+        try:
+            assert (await _appy(sv.appy_presence, {"place": "desk"}))["ok"]        # the first after a start: a baseline
+            await asyncio.sleep(0.5)
+            assert not started and _idle(), started
+            assert (await _appy(sv.appy_presence, {"place": "workbench"}))["ok"]   # he sat down at the bench
+            assert await _wait(lambda: started, 1.0), S.life_why                    # within a few ticks
+        finally: sv.life_start = real
+        b = started[0]
+        assert b.kind == "seq" and b.spot == "bench" and b.why == "place: workbench", b
+        await asyncio.wait([S.life_task], timeout=30)
+        assert await _wait(lambda: _off(bench) < 0.5, 3), (S.cur, bench)            # he faced the bench
+    _hooked(go, life_mode="dozing", idle_every=600.0)
+
+
+def test_stale_presence_is_unknown_in_the_ctx():
+    async def go():
+        _appy_on(); sv.LIFE = _life()
+        assert sv.life_ctx().place == "unknown"                                    # Appy never said
+        sv.APPY.set_presence({"place": "workbench"}, now=time.time() - sv.appy_link.PRESENCE_STALE_S - 1.0)
+        assert sv.life_ctx().place == "unknown"
+        sv.APPY.set_presence({"place": "workbench"})
+        assert sv.life_ctx().place == "workbench"
+    _with_appy(go)
+
+
+def test_focus_mode_is_calm_in_the_ctx():
+    async def go():
+        _appy_on(); clk = _Clock(); _alive(clk); _spot("appy", 50.0)
+        assert not sv.life_ctx().calm                                              # no Appy
+        sv.APPY.seen("banter"); assert not sv.life_ctx().calm
+        sv.APPY.seen("focus"); assert sv.life_ctx().calm
+        r = await _appy(sv.appy_say, {"text": "he's such a golden retriever", "intent": "appy_tease"})
+        assert r["ok"] and r["result"] == "noted (grudge now 0.20)" and _idle(), r   # focus: no comeback
+        sv.APPY.last_seen = time.time() - sv.appy_link.APPY_ALIVE_S - 1.0
+        assert not sv.life_ctx().calm                                              # Appy gone: its focus is over
+    _hooked(go, life_mode="dozing", idle_every=600.0)
+
+
+def test_a_tease_from_appy_gets_a_reaction_and_a_report():
+    async def go():
+        _appy_on(); clk = _Clock(); _alive(clk); S.speed = 120.0; _spot("appy", 50.0)
+        r = await _appy(sv.appy_say, {"text": "he's such a golden retriever", "intent": "appy_tease"})
+        assert r["ok"] and r["result"] in ("turned his back on you", "shook his head at you", "mocked you"), r
+        assert sv.life_owns(), "not started as a move of his own"
+        task = S.life_task
+        assert not _reports()                                                      # reported when it ends
+        await asyncio.wait([task], timeout=30)
+        assert task.done() and task.result().ok, task
+        (e,) = _reports()
+        assert e["at"] == "appy" and e["did"] == r["result"] and e["why"] == "you teased him", e
+        assert e["mood"]["grudge"] > 0 and e["ok"] is True and e["interrupted"] is False, e
+        await asyncio.sleep(0.5)
+        assert len(_reports()) == 1, _reports()                                    # once
+    _hooked(go, life_mode="dozing", idle_every=600.0)
+
+
+def test_a_tease_with_a_gate_closed_moves_nothing_and_queues_nothing():
+    """A hand in view (or any closed gate) when Appy's dig comes: the grudge rises, he doesn't move, and nothing
+    is left to happen once the hand has gone."""
+    async def go():
+        _appy_on(); clk = _Clock(); ht = _alive(clk); S.speed = 120.0; _spot("appy", 50.0)
+        ht.hand = True; await asyncio.sleep(0.3)
+        r = await _appy(sv.appy_say, {"text": "he's such a golden retriever", "intent": "appy_tease"})
+        assert r["ok"] and r["result"] == "noted (grudge now 0.20)" and _idle(), r
+        ht.hand = False; await asyncio.sleep(0.3); S.hand_at = time.time() - sv.HAND_CLEAR_S - 0.1
+        await asyncio.sleep(1.0)
+        assert sv.life_gates(time.time()) == "" and _idle() and S.cur == START and not _reports(), (S.life_why, S.cur)
+    _hooked(go, life_mode="dozing", idle_every=600.0)
+
+
+def test_a_second_tease_within_a_minute_only_raises_the_grudge():
+    async def go():
+        _appy_on(); clk = _Clock(); _alive(clk); S.speed = 120.0; _spot("appy", 50.0)
+        r = await _appy(sv.appy_say, {"text": "he's such a golden retriever", "intent": "appy_tease"})
+        assert r["ok"] and not r["result"].startswith("noted"), r
+        await asyncio.wait([S.life_task], timeout=30)
+        g = sv.LIFE.mood.grudge_now()
+        clk.t += 30.0
+        r = await _appy(sv.appy_say, {"text": "what a puppy", "intent": "appy_tease"})
+        assert r["ok"] and r["result"] == f"noted (grudge now {sv.LIFE.mood.grudge_now():.2f})", r
+        assert sv.LIFE.mood.grudge_now() > g and _idle(), (g, S.voice_task)
+        await asyncio.sleep(0.5)
+        assert _idle() and len(_reports()) == 1, _reports()
+        clk.t += 31.0                                                               # a minute after the first
+        r = await _appy(sv.appy_say, {"text": "golden retriever", "intent": "appy_tease"})
+        assert r["ok"] and not r["result"].startswith("noted") and sv.life_owns(), r
+        await asyncio.wait([S.life_task], timeout=30)
+    _hooked(go, life_mode="dozing", idle_every=600.0)
+
+
+def test_appy_own_wave_with_a_high_grudge_is_refused_with_a_shake_and_reported():
+    plans = []
+    async def go():
+        _appy_on(); clk = _Clock(); _alive(clk); S.speed = 120.0
+        _spot("appy", 50.0); appy = sv.spot_servos("appy")
+        for _ in range(4): sv.LIFE.mood.feed("appy_tease")                         # grudge 0.8
+        sv.LIFE.rng = random.Random(_seed("shake"))
+        undo = _planned(plans)
+        try:
+            r = await _appy(sv.appy_say, {"text": "Dummy, wave", "intent": "appy_own"})
+            assert r["ok"] and r["pending"], r
+            assert not sv.life_owns()                                              # an answer, not his own move
+            e = await _appy_done(r["id"])
+        finally: undo()
+        assert not e["ok"] and e["result"] == "refused: refused and shook his head at you", e
+        assert [n for n, _, _ in plans] == ["shake"], plans                        # no wave
+        assert max(abs(a - b) for a, b in zip(plans[0][1][:5], appy)) < 1.0, (plans[0][1], appy)   # at Appy
+        (rep,) = _reports()
+        assert rep["did"] == "refused and shook his head at you" and rep["why"] == "you ordered him about", rep
+        assert rep["at"] == "appy" and rep["ok"] is True and rep["interrupted"] is False, rep
+        assert rep["mood"]["grudge"] >= 0.6, rep
+    _hooked(go, life_mode="dozing", idle_every=600.0)
+
+
+def test_a_hand_during_a_mock_reports_interrupted():
+    """Review Focus 5, the report half: a hand during his rise, his look or his mock, and STOP during the look
+    of an answer to Appy, each end in one report that says he was stopped."""
+    rep = {"did": "mocked you", "why": "you teased him", "at": "appy"}
+    for phase in ("rise", "look", "mock", "answer"):
+        async def go(phase=phase):
+            _appy_on(); clk = _Clock(); ht = _alive(clk); S.speed = 120.0
+            _spot("appy", 60.0); spot = sv.spot_servos("appy")
+            rest = _rest(); rest_z = sv.fk(rest, S.cfg)[0][-1][2]
+            if phase == "rise": S.cur, S.tgt = list(rest), list(rest)
+            if phase == "answer":
+                r = await _appy(sv.appy_say, {"text": "Dummy, wave", "intent": "appy_own"})   # a tilt at Appy first
+                assert r["ok"] and r["pending"], r
+                task = S.voice_task
+            else:
+                sv.life_start(life.Behaviour("seq", ("mock",), spot="appy", why="you teased him", report=dict(rep)))
+                task = S.life_task
+            if phase == "rise": assert await _wait(lambda: _tip() > rest_z + 15.0, 10), _tip()
+            elif phase == "mock": assert await _wait(lambda: S.gesture is not None and _off(spot) > 1.0, 10), (S.cur, spot)
+            else: assert await _wait(lambda: abs(S.cur[0] - START[0]) > 10.0, 5), S.cur
+            assert not _reports()
+            if phase == "answer": await _appy(sv.appy_stop)
+            else: ht.hand = True
+            assert await _wait(task.done, 1.0), (phase, "went on")
+            assert await _wait(lambda: _reports(), 1.0), phase
+            await asyncio.sleep(0.5)
+            (e,) = _reports()
+            did = "did it, with a tilt toward you first" if phase == "answer" else "mocked you"
+            assert e["did"] == f"started to {did} but was stopped" and e["at"] == "appy", (phase, e)
+            assert e["ok"] is False and e["interrupted"] is True and "grudge" in e["mood"], (phase, e)
+            if phase == "answer":
+                d = [x for x in sv.APPY.events_since(0) if x["kind"] == "done" and x["id"] == r["id"]]
+                assert d and not d[0]["ok"], d
+        _with_appy(go, life_mode="dozing", idle_every=600.0)
+
+
+def test_good_boy_heard_by_both_ears_moves_once_and_feeds_once():
+    """Review Focus 4: in banter DUMMY's ear forwards "good boy" to Appy and feeds the mood (+0.25); Appy's relay
+    of it (tudor_asked) within 3 s dances without feeding it again. A relay the ear didn't hear feeds as before."""
+    plans = []
+    async def go():
+        _appy_on(); sv.LIFE = _life(); S.speed = 120.0
+        sv.APPY.seen("banter")
+        undo = _planned(plans)
+        try:
+            await sv.voice_event({"kind": "command", "cmd": "praise", "say": "good boy", "text": "Good boy!", "wake": False,
+                                  "gen": sv.HEAR.gen, "source": "vad"})
+            assert S.tgt == START and _idle() and not plans, S.voice_task          # forwarded: Appy decides
+            assert any(e["kind"] == "heard" for e in sv.APPY.events_since(0))
+            assert abs(sv.LIFE.mood.score_now() - 0.25) < 1e-3, sv.LIFE.mood.score_now()
+            r = await _appy(sv.appy_say, {"text": "good boy"}); assert r["ok"], r
+            await _appy_done(r["id"])
+            assert abs(sv.LIFE.mood.score_now() - 0.25) < 1e-3, sv.LIFE.mood.score_now()   # fed once
+            assert len(plans) == 1, plans                                           # moved once
+            r = await _appy(sv.appy_say, {"text": "good boy"}); assert r["ok"], r   # only Appy heard this one
+            await _appy_done(r["id"])
+            assert abs(sv.LIFE.mood.score_now() - 0.5) < 1e-3, sv.LIFE.mood.score_now()
+        finally: undo()
+    _with_appy(go, life_mode="dozing")
+
+
+def test_appy_about_with_a_command_phrase_is_never_an_order():
+    plans = []
+    async def go():
+        _appy_on(); clk = _Clock(); _alive(clk); S.speed = 120.0; _spot("appy", 50.0)
+        undo = _planned(plans)
+        try:
+            r = await _appy(sv.appy_say, {"text": "Dummy could pick up the pliers", "intent": "appy_about"})
+            assert r["cmd"] == "pick" and r["ok"] and r["result"] == "tilted his head at you", r     # talk: a tilt
+            await asyncio.wait([S.life_task], timeout=30)
+            r = await _appy(sv.appy_say, {"text": "Dummy could pick up the pliers if he tried", "intent": "appy_about"})
+            assert r["ok"] and r["result"].startswith("noted") and _idle(), r      # within its minute: nothing
+            await asyncio.sleep(0.3)
+        finally: undo()
+        assert [n for n, _, _ in plans] == ["huh"] and S.pick_task is None and S.held is None, plans
+        r = await _appy(sv.appy_say, {"text": "Dummy, up 5 cm", "intent": "appy_own"})
+        assert not r["ok"] and "gestures" in r["result"], r                        # Appy's own move order: as before
+    _hooked(go, life_mode="dozing", idle_every=600.0)
+
+
+def test_without_life_the_hooks_stay_none():
+    for has_life in (False, True):
+        async def go(has_life=has_life):
+            h = sv.HEAR
+            saved = (sv.life, sv.APPY_ON_PRESENCE, sv.APPY_ON_UNMATCHED, sv.LOOP, sys.modules.get("hearing"))
+            sv.LIFE = sv.APPY_ON_PRESENCE = sv.APPY_ON_UNMATCHED = None
+            if not has_life: sv.life = None
+            sys.modules["hearing"] = None                         # no microphone in a test: Hearing can't load
+            try:
+                sv.voice_boot()
+                sv.HEAR = h
+                if has_life:
+                    assert sv.LIFE is not None and sv.APPY_ON_PRESENCE is sv.life_presence \
+                        and sv.APPY_ON_UNMATCHED is sv.life_appy_said
+                    return
+                assert sv.LIFE is None and sv.APPY_ON_PRESENCE is None and sv.APPY_ON_UNMATCHED is None
+                _appy_on()
+                r = await _appy(sv.appy_say, {"text": "he's such a golden retriever", "intent": "appy_tease"})
+                assert not r["ok"] and r["kind"] == "unknown", r                   # Appy's old answers
+                r = await _appy(sv.appy_say, {"text": "Dummy, pick up the pliers", "intent": "appy_tease"})
+                assert not r["ok"] and "not an order" in r["result"], r
+                assert (await _appy(sv.appy_presence, {"place": "workbench"}))["ok"] and _idle()
+            finally:
+                sv.life, sv.APPY_ON_PRESENCE, sv.APPY_ON_UNMATCHED, sv.LOOP, sys.modules["hearing"] = saved
+        _with_appy(go)
+
+
+def test_after_a_look_his_next_move_takes_him_back_to_the_perch():
+    """He stays facing the spot "until the next behaviour or settling": the next move of his own that comes due
+    there is the way back to the perch, at REST_DESCENT_DPS, through the same gates (none while blind or calm).
+    After a seq of his own (Awake) and after an answer to Appy (Dozing, before its settle)."""
+    for mode, who in (("awake", "his own"), ("dozing", "answer")):
+        async def go(mode=mode, who=who):
+            _appy_on(); clk = _Clock(); ht = _alive(clk); S.speed = 180.0
+            _spot("appy", 30.0); spot = sv.spot_servos("appy"); perch = sv.perch_servos()
+            if who == "his own": await _seq(life.Behaviour("seq", ("perk",), spot="appy", why="test"))
+            else:
+                r = await _appy(sv.appy_say, {"text": "Dummy, wave", "intent": "appy_own"}); assert r["ok"], r
+                assert (await _appy_done(r["id"]))["ok"]
+            assert await _wait(lambda: _off(spot) < 0.5, 3) and sv.life_pose() == "other" and not S.life_placed, S.cur
+            if mode == "awake":                                                    # (Dozing would settle meanwhile)
+                sv.APPY.seen("focus")                                              # calm: he stays facing it
+                await _pass(clk, 300.0, step=10.0)
+                assert _idle() and _off(spot) < 0.5, (S.life_why, S.cur)
+                sv.APPY.seen("banter")
+                ht.fresh = False; ht.latest = finger.Observation(time.time() - 2.0)   # blind: he stays
+                await _pass(clk, 300.0, step=10.0)
+                assert _idle() and _off(spot) < 0.5 and S.life_why == "can't see hands", (S.life_why, S.cur)
+                ht.fresh = True; await asyncio.sleep(0.3)
+            kinds, real = [], sv.LIFE.step
+            def spy(ctx): b = real(ctx); kinds.append(b and b.kind); return b
+            sv.LIFE.step = spy
+            seen = []
+            async def watch():
+                while True: seen.append((time.time(), list(S.cur))); await asyncio.sleep(0.02)
+            w = asyncio.create_task(watch())
+            try:
+                assert await _pass(clk, 100.0, step=2.0, until=lambda: not _idle()), S.life_why
+                assert await _wait(lambda: _idle() and _off(perch) < 0.5, 15), S.cur
+            finally: w.cancel()
+            assert [k for k in kinds if k] == ["back"], kinds                     # not a settle, not an idle there
+            assert sv.life_pose() == "perch" and _fastest(seen) <= 1.05 * sv.REST_DESCENT_DPS, _fastest(seen)
+        _with_appy(go, life_mode=mode, idle_every=30.0)
 
 
 # --------------------------------------------------------------------------- the chatty test mode

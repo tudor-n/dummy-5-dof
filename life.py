@@ -204,7 +204,7 @@ APPY_TEMPO = 0.7                 # done-then-shake: the asked gesture runs this 
 
 @dataclass
 class Behaviour:
-    kind: str                    # "gesture", "rise", "settle" or "seq" (rise if down, look at spot, then names)
+    kind: str                    # "gesture", "rise", "settle", "back" (to the perch) or "seq" (rise if down, look at spot, then names)
     names: tuple = ()            # the gestures, for gestures.vary
     frames: list = None          # jittered keyframes (None: play the plain gesture)
     size: float = 1.0            # x the gesture_size setting
@@ -452,6 +452,9 @@ class Life:
         if now < self._next_idle:
             return None
         self._next_idle = now + self._idle_gap(ctx)
+        if ctx.pose == "other" and not ctx.placed:
+            # left facing a spot (a seq stays there "until the next behaviour"): this next move is the way back
+            return Behaviour("back", why="back to the perch")
         return self._shaped("gesture", self._idle_names(ctx), ctx, "idle", 0.8)
 
     def snapshot(self, ctx):

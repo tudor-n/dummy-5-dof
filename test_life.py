@@ -204,6 +204,28 @@ def test_dozing_never_settles_a_pose_you_placed_but_does_from_the_perch():
     L = life(); L.touch(); t[0] += 121                                          # a pose life itself left him in
     b = L.step(ctx(mode="dozing", pose="other", placed=False)); assert b is not None and b.kind == "settle"
 
+def test_left_facing_a_spot_his_next_move_takes_him_back_to_the_perch():
+    """A seq leaves him facing its spot ("until the next behaviour or settling"): when his next move comes due
+    there, it is the way back to the perch. Never from a pose a person placed, never while calm or held still."""
+    def first(c, secs=400):
+        for _ in range(secs):
+            t[0] += 1; b = L.step(c)
+            if b is not None: return b
+    for mode in ("awake", "dozing"):
+        L = life(); L.touch()
+        b = first(ctx(mode=mode, pose="other", placed=False, idle_every=30.0))
+        assert b is not None and b.kind == "back", (mode, b)
+    L = life(); L.touch(); kinds = set()
+    for _ in range(600):
+        t[0] += 1; b = L.step(ctx(pose="other", placed=True, idle_every=30.0))
+        if b is not None: kinds.add(b.kind)
+    assert kinds == {"gesture"}, kinds                                          # placed there: idles from there
+    for still in (dict(calm=True), dict(can_move=False), dict(quiet=(10, 13))):  # (11:00 is in 10-13)
+        L = life(); L.touch()
+        assert first(ctx(pose="other", placed=False, idle_every=30.0, **still), 600) is None, still
+    L = life(); L.touch()
+    assert first(ctx(pose="perch", idle_every=30.0)).kind == "gesture"         # at the perch: an idle move
+
 # ------------------------------------------------------------------------------- chatty test mode
 
 def _gaps(L, c, secs=3600):
