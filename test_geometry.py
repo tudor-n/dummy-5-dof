@@ -1357,37 +1357,48 @@ def test_roll_overlay_matches_the_command():
 
 # ------------------------------------------------------------------------- pick gripper
 
-def run_seq(make, refuse=(), crash_at=None, held=None, tgt=None):
+def run_seq(make, refuse=(), crash_at=None, held=None, tgt=None, no_path=False):
     """Run a gripping sequence (pick, hand-over, put down) with no arm, camera or waiting.
-    make() builds the coroutine. move_tip is faked: it refuses the moves named in `refuse` and
-    records (who, z, gripper target); each wait records the gripper target the arm waited with.
+    make() builds the coroutine. Every arrival lands at once and is recorded as ("at", tool z,
+    gripper target, tool xy); move_tip (the hand-over's carry) is faked: it refuses the moves named
+    in `refuse` and records (who, z, gripper target); its wait records ("wait", None, gripper).
+    crash_at="lift" raises on the first arrival on the way up. no_path: nothing goes straight down.
     Returns (gripper target after, history, S.held after)."""
     import asyncio, copy, types
     seen = []
     def move_tip(x, y, z, pitch=None, who="tip", strict=False, **kw):
         seen.append((who, round(z, 1), S.S.tgt[5]))
-        if who == crash_at: raise RuntimeError("boom")
         return who not in refuse
     async def arrived(*a, **kw): seen.append(("wait", None, S.S.tgt[5])); return True
+    async def arrive(*a, **kw):
+        S.S.cur[:5] = S.S.tgt[:5]
+        x, y, z = S.fk(S.S.tgt, S.S.cfg)[0][-1]
+        if crash_at == "lift" and S.S.tgt[5] == 50.0 and any(e[0] == "at" and e[1] > round(z, 1) for e in seen):
+            raise RuntimeError("boom")
+        seen.append(("at", round(z, 1), S.S.tgt[5], (round(x, 1), round(y, 1)))); return True
     async def nap(t): seen.append(("sleep", None, S.S.tgt[5]))
     s = copy.deepcopy(V.DEFAULT_SETTINGS); s.update(grip_open=130.0, grip_close=50.0, z_floor=0.0, z_grasp_offset=-34.0, hover=130.0)
-    saved = (S.V, S.move_tip, S.wait_arrived, S.asyncio.sleep, S.S.live, list(S.S.tgt), list(S.S.cur), S.S.held)
+    saved = (S.V, S.move_tip, S.wait_arrived, S.arrive, S.vertical_path, S.asyncio.sleep, S.S.live, list(S.S.tgt), list(S.S.cur), S.S.held)
     S.V = types.SimpleNamespace(s=s, table_z=lambda x, y: 5.0, roll={"zero": 90.0, "sign": 1})
-    S.move_tip, S.wait_arrived, S.asyncio.sleep = move_tip, arrived, nap
+    S.move_tip, S.wait_arrived, S.arrive, S.asyncio.sleep = move_tip, arrived, arrive, nap
+    if no_path: S.vertical_path = lambda *a, **k: None
     S.S.live = True; S.S.tgt[5] = S.S.cur[5] = 90.0; S.S.held = held
     if tgt: S.S.tgt[:4] = list(tgt)
     try:
         asyncio.run(make())
         return S.S.tgt[5], seen, S.S.held
     finally:
-        S.V, S.move_tip, S.wait_arrived, S.asyncio.sleep, S.S.live, S.S.tgt, S.S.cur, S.S.held = saved
+        S.V, S.move_tip, S.wait_arrived, S.arrive, S.vertical_path, S.asyncio.sleep, S.S.live, S.S.tgt, S.S.cur, S.S.held = saved
 
 
 def run_pick(reachable=True, crash_at=None, bring=False):
-    return run_seq(lambda: S.pick_seq(200.0, 0.0, None, "pen", bring), refuse=() if reachable else ("descend",), crash_at=crash_at)
+    return run_seq(lambda: S.pick_seq(200.0, 0.0, None, "pen", bring), no_path=not reachable, crash_at=crash_at)
 
 
-def moves(seen): return [w for w, _, _ in seen if w not in ("wait", "sleep")]
+def moves(seen): return [e[0] for e in seen if e[0] not in ("wait", "sleep", "at")]
+
+
+def stops(seen): return [e for e in seen if e[0] == "at"]
 
 
 def hover_over(x, y):
@@ -1396,17 +1407,28 @@ def hover_over(x, y):
     return S.ik(x, y, 135.0, p, S.S.cfg, 90.0)[0]
 
 
+def down_then_up(zs):
+    """True when zs only falls to its lowest point and then only rises."""
+    k = zs.index(min(zs))
+    return zs[:k + 1] == sorted(zs[:k + 1], reverse=True) and zs[k:] == sorted(zs[k:])
+
+
 def test_a_pick_ends_holding_it_over_where_it_was():
     grip, seen, held = run_pick()
-    assert moves(seen) == ["hover", "descend", "lift"], f"no drop leg any more: {moves(seen)}"
+    zs = [e[1] for e in stops(seen)]
+    assert zs[0] == 135.0 and min(zs) == 0.0 and zs[-1] == 135.0, f"hover, down to the grasp, back up: {zs}"
+    assert down_then_up(zs), f"no drop leg any more, nothing but down and up: {zs}"
+    assert all(e[3] == (200.0, 0.0) for e in stops(seen)), f"straight down and up over the object: {stops(seen)}"
+    assert moves(seen) == [], moves(seen)
     assert grip == 90.0, f"gripper left driving at {grip} after the pick finished"
     assert held == {"x": 200.0, "y": 0.0, "name": "pen"}, held
 
 
 def test_pick_still_squeezes_while_lifting():
     _, seen, _ = run_pick()
-    lift = [g for w, _, g in seen if w == "lift"]
-    assert lift == [50.0], f"the object must stay gripped on the way up: {seen}"
+    st = stops(seen); k = [e[1] for e in st].index(0.0)
+    assert all(e[2] == 130.0 for e in st[:k + 1]), f"open all the way down: {st[:k + 1]}"
+    assert all(e[2] == 50.0 for e in st[k + 1:]), f"the object must stay gripped on the way up: {st[k + 1:]}"
 
 
 def test_bring_me_hands_it_over_squeezing_on_the_way():
@@ -1418,9 +1440,10 @@ def test_bring_me_hands_it_over_squeezing_on_the_way():
 
 
 def test_aborted_pick_brakes_the_gripper():
-    grip, _, held = run_pick(reachable=False)
+    grip, seen, held = run_pick(reachable=False)
     assert grip == 90.0, f"gripper left driving at {grip} after an aborted pick"
     assert held is None, "an aborted pick holds nothing"
+    assert not stops(seen), f"a pick that can't go straight down doesn't move at all: {seen}"
 
 
 def test_crashed_pick_brakes_the_gripper():
@@ -1430,23 +1453,28 @@ def test_crashed_pick_brakes_the_gripper():
 
 def test_put_down_lowers_to_the_grasp_height_opens_and_brakes():
     grip, seen, held = run_seq(lambda: S.place_seq(), held={"x": 200.0, "y": 0.0, "name": "pen"}, tgt=hover_over(200.0, 0.0))
-    assert moves(seen) == ["put down", "up"], moves(seen)
-    assert seen[0][1] == 0.0, f"down to max(z_floor, table + z_grasp_offset) = 0, got {seen[0][1]}"
-    assert ("wait", None, 50.0) in seen and ("sleep", None, 130.0) in seen, f"held on the way down, then opened: {seen}"
+    st = stops(seen); zs = [e[1] for e in st]
+    assert min(zs) == 0.0, f"down to max(z_floor, table + z_grasp_offset) = 0, got {min(zs)}"
+    assert zs[0] == 135.0 and zs[-1] == 135.0 and down_then_up(zs), zs
+    k = zs.index(0.0)
+    assert all(e[2] == 50.0 for e in st[:k + 1]), f"held on the way down: {st[:k + 1]}"
+    assert ("sleep", None, 130.0) in seen, f"then opened: {seen}"
+    assert all(e[3] == (200.0, 0.0) for e in st), st
     assert grip == 90.0 and held is None, (grip, held)
 
 
 def test_put_back_carries_it_to_where_it_was_picked_first():
     grip, seen, held = run_seq(lambda: S.place_seq(back=True), held={"x": 150.0, "y": 60.0, "name": "pen"}, tgt=hover_over(220.0, -40.0))
-    assert moves(seen) == ["put back", "put back", "up"], moves(seen)
-    assert seen[0][1] == 135.0 and seen[1] == ("wait", None, 50.0), f"carried over at hover, squeezing: {seen[:2]}"
+    st = stops(seen)
+    assert st[0][1] == 135.0 and st[0][2] == 50.0 and st[0][3] == (150.0, 60.0), f"carried over at hover, squeezing: {st[0]}"
+    assert all(e[3] == (150.0, 60.0) for e in st), st
     assert grip == 90.0 and held is None, (grip, held)
 
 
 def test_put_down_where_the_table_cant_be_reached_never_opens():
-    grip, seen, held = run_seq(lambda: S.place_seq(), refuse=("put down",), held={"x": 200.0, "y": 0.0, "name": "pen"},
+    grip, seen, held = run_seq(lambda: S.place_seq(), no_path=True, held={"x": 200.0, "y": 0.0, "name": "pen"},
                                tgt=hover_over(200.0, 0.0))
-    assert all(g != 130.0 for _, _, g in seen), f"it opened over a spot it could not reach: {seen}"
+    assert all(e[2] != 130.0 for e in seen), f"it opened over a spot it could not reach: {seen}"
     assert grip == 90.0 and held, (grip, held)
 
 

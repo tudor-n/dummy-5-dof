@@ -459,6 +459,69 @@ def aim(x, y, z, pitch=None):
     r = reachable_target(x, y, z, p, S.cfg, S.tgt[4], exact_only=True)
     return r[3] if r is not None and not r[4] else None
 
+# A pick or a put-down goes straight down onto the table and straight back up. The wrist can't hold one
+# pitch from hover to grasp (at 130 mm up the reachable pitches are 30-40 deg shallower than at the
+# table), and the control loop interpolates JOINTS, so a two-point move swung the jaws through an arc
+# up to 13 mm off the line, into the object. Waypoints every PICK_STEP_MM, each exact, keep the tool on
+# the line; the last PICK_SLOW_MM above the table go at PICK_SLOW_DPS.
+PICK_STEP_MM = 10.0
+PICK_SLOW_MM = 40.0
+PICK_SLOW_DPS = 25.0
+PICK_PITCH_JUMP = 6.0       # most the pitch may change between two waypoints
+
+def vertical_path(x, y, z_low, z_high, pitch=None, roll_servo=None):
+    """Waypoints that take the tool straight up from (x, y, z_low) to (x, y, z_high): a list of
+    (z, pitch, servo[4]), lowest first, every PICK_STEP_MM and at both ends, each one exact. Solved
+    from the bottom: the grasp at the pitch nearest `pitch` (None: straight down, -90), then each
+    height above at the pitch nearest the one below it. None when any height can't be reached
+    exactly or the pitch would have to jump."""
+    zs = [z_low + PICK_STEP_MM * k for k in range(int((z_high - z_low) / PICK_STEP_MM) + 1)]
+    if z_high - zs[-1] > 0.5: zs.append(z_high)
+    out, p = [], -90.0 if pitch is None else pitch
+    for z in zs:
+        r = reachable_target(x, y, z, p, S.cfg, roll_servo, exact_only=True)
+        if r is None or r[4]: return None
+        if out and abs(r[3] - p) > PICK_PITCH_JUMP: return None
+        p = r[3]
+        servo, reach, lim = ik(x, y, z, p, S.cfg, roll_servo)
+        if reach or lim: return None
+        out.append((z, p, [round(v, 2) for v in servo]))
+    return out
+
+async def arrive(tol=0.8, pause=0.3, timeout=None):
+    """Wait until the commanded joints reach the target. False at once if Live goes off, or when it
+    takes longer than the move should at the current speed (plus 4 s)."""
+    if timeout is None:
+        spd = min(S.speed, S.slow) if S.slow else S.speed
+        timeout = 4.0 + max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) / max(spd, 1.0)
+    t0 = time.time()
+    while time.time() - t0 < timeout:
+        if not S.live: return False
+        if max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) < tol:
+            if pause: await asyncio.sleep(pause)
+            return True
+        await asyncio.sleep(0.02)
+    log(f"arm did not settle within {timeout:.0f}s (speed too low?)", "warn")
+    return False
+
+async def run_path(path, z_table):
+    """Drive through waypoints (vertical_path's, in the order given) without stopping between them,
+    at PICK_SLOW_DPS while within PICK_SLOW_MM of the table end. True once at the last."""
+    try:
+        for i, (z, _, servo) in enumerate(path):
+            S.slow = PICK_SLOW_DPS if z - z_table <= PICK_SLOW_MM else 0.0
+            S.tgt[:4] = list(servo)
+            last = i == len(path) - 1
+            if not await arrive(tol=0.8 if last else 2.0, pause=0.3 if last else 0.0): return False
+        return True
+    finally:
+        S.slow = 0.0
+
+def path_log(who, path, down):
+    a, b = (path[-1], path[0]) if down else (path[0], path[-1])
+    return (f"{who}: straight {'down' if down else 'up'} from z {a[0]:.0f} to {b[0]:.0f} through {len(path)} "
+            f"waypoints, tool pitch {a[1]:.0f} -> {b[1]:.0f}")
+
 def grip_now(v):
     """Set the 360 gripper's command at once, target and current, as the brake always has. It is a
     speed, not a position: ramped under the speed slider like a joint, a timed pulse spends its time
@@ -480,6 +543,14 @@ async def carry(x, y, z, pitch, who):
     try: await wait_arrived()
     finally: S.tgt[5] = S.cur[5] = 90.0
     return True
+
+async def carry_to(servo, who):
+    """carry() onto a waypoint already solved: squeezing on the way, braked on arrival."""
+    S.tgt[:4] = list(servo); grip_now((V.s if V is not None else {}).get("grip_close", 50.0))
+    x, y, z = fk(S.tgt, S.cfg)[0][-1]
+    log(f"{who}: to ({x:.1f}, {y:.1f}, {z:.1f}), tool pitch {fk(S.tgt, S.cfg)[1]:.0f}")
+    try: return await arrive()
+    finally: S.tgt[5] = S.cur[5] = 90.0
 
 async def carry_seq(x, y, z):
     """The Camera tab's Hover while holding: carry it over the tapped spot."""
@@ -511,18 +582,20 @@ async def place_seq(back=False):
             x, y = S.held["x"], S.held["y"]
         else: x, y, _ = fk(S.tgt, S.cfg)[0][-1]
         tz = V.table_z(x, y); hover = tz + s["hover"]; down = max(s["z_floor"], tz + s["z_grasp_offset"])
-        if back and not await carry(x, y, hover, s["pick_pitch"], "put back"):
-            log("Put back refused: the tool can't reach the spot it came from exactly.", "err"); return
-        p = aim(x, y, down, s["pick_pitch"])
-        if p is None or not move_tip(x, y, down, lock=True, pitch=p, who=what, strict=True):
-            log(f"{what.capitalize()} refused: the tool can't reach the table here exactly. Put it back, or carry it "
-                "somewhere else first.", "err")
+        path = vertical_path(x, y, down, hover, s["pick_pitch"], S.tgt[4])
+        if path is None:
+            log(f"{what.capitalize()} refused: the tool can't go straight down onto the table here. Put it back, or "
+                "carry it somewhere else first.", "err")
             return
-        grip_now(s["grip_close"]); await wait_arrived()     # held on the way down too
+        if not await carry_to(path[-1][2], "put back" if back else what): return
+        log(path_log(what, path, True))
+        grip_now(s["grip_close"])                              # held on the way down too
+        try: ok = await run_path(path[::-1], tz)
+        finally: S.tgt[5] = S.cur[5] = 90.0
+        if not ok: log(f"{what.capitalize()}: stopped on the way down", "warn"); return
         grip_now(s["grip_open"]); log("opening gripper"); await asyncio.sleep(1.0)
         S.held = None; S.tgt[5] = S.cur[5] = 90.0
-        pu = aim(x, y, hover, p)
-        if pu is not None: move_tip(x, y, hover, lock=True, pitch=pu, who="up", verbose=False); await wait_arrived()
+        await run_path(path, tz)
         log(f"{what.capitalize()}: done", "ok")
     except asyncio.CancelledError: log(f"{what} cancelled", "warn"); raise
     except Exception as e: log(f"{what} crashed: {e}", "err")
@@ -540,20 +613,26 @@ async def pick_seq(x, y, closing, name="", bring=False):
                 f"{s['z_floor']:.1f}, so the tip goes to {grasp:.1f} instead. While this keeps firing, "
                 f"z_grasp_offset has NO EFFECT - z_floor is setting the grasp depth on its own, and "
                 f"adjusting z_grasp_offset will change nothing. Lower z_floor to hand control back.", "warn")
-        grip_now(s["grip_open"]); drove = True
+        roll = S.tgt[4]
         if closing is not None:
-            az = math.degrees(math.atan2(y, x)); r = world_to_servo_roll(closing, az); S.tgt[4] = r
-            log(f"roll: jaws should close along {closing:.0f} deg (table), arm azimuth {az:.0f} deg -> roll servo {r:.0f}")
+            az = math.degrees(math.atan2(y, x)); roll = world_to_servo_roll(closing, az)
+            log(f"roll: jaws should close along {closing:.0f} deg (table), arm azimuth {az:.0f} deg -> roll servo {roll:.0f}")
+        # the whole way down is solved before anything moves: a pick that can't finish doesn't start
+        path = vertical_path(x, y, grasp, hover, s["pick_pitch"], roll)
+        if path is None:
+            log("PICK refused: the tool can't go straight down onto that spot from hover. Try moving the object "
+                "nearer the middle of the reach, or a lower hover or a different pick pitch.", "err"); return
+        grip_now(s["grip_open"]); drove = True; S.tgt[4] = roll
         await asyncio.sleep(0.8)
-        pp = s["pick_pitch"]
-        move_tip(x, y, hover, pitch=pp, who="hover"); await wait_arrived()
-        if not move_tip(x, y, grasp, pitch=pp, who="descend", strict=True):
-            log("PICK ABORTED: the grasp point cannot be reached exactly. Try a different object position, "
-                "pick pitch, hover height or z offset.", "err"); return
-        await wait_arrived()
+        S.tgt[:4] = list(path[-1][2])
+        log(f"hover: over ({x:.1f}, {y:.1f}) at z {hover:.0f}, tool pitch {path[-1][1]:.0f}")
+        if not await arrive(): log("PICK stopped before it got over the object", "warn"); return
+        log(path_log("descend", path, True))
+        if not await run_path(path[::-1], tz): log("PICK stopped on the way down", "warn"); return
         grip_now(s["grip_close"]); log("closing gripper"); await asyncio.sleep(1.5)
-        move_tip(x, y, hover, pitch=pp, who="lift"); await wait_arrived()     # still squeezing on the way up
         S.held = {"x": x, "y": y, "name": name}
+        log(path_log("lift", path, False))
+        if not await run_path(path, tz): log("PICK stopped on the way up", "warn"); return
         if not bring: log("PICK finished: holding it above where it was (bring it to me, put it down, put it back)", "ok")
         elif await carry(*handover_point(), "hand-over"): log("PICK finished: here you go, say let go or hold Open", "ok")
         else: log("PICK finished, holding it above where it was: the hand-over point can't be reached exactly", "warn")
