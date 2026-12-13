@@ -18,6 +18,23 @@ DEFAULT_SETTINGS = {
     "z_floor": 0.0,                        # the arm will not command a tip lower than this
     "pick_pitch": None,                    # None = keep current tool pitch (as before); -90 = straight down
     "grip_open": 130.0, "grip_close": 50.0,
+    # the 360 gripper has no position, only a speed and a time: open drives grip_open_s (it should take the
+    # jaws from shut to fully open), close squeezes grip_close_s before the lift, then the brake holds
+    "grip_open_s": 1.5, "grip_close_s": 1.5,
+    # seconds the pick waits at the bottom before closing: the servos lag the command, more so loaded
+    "pick_settle": 0.5,
+    # after the lift the camera looks for the object where it was: still there is a miss, and the pick
+    # tries again from where it sees it now, this many times
+    "pick_retries": 1,
+    # the least confidence a detection needs to be picked; weaker ones are only used to check a pick
+    "detect_conf": 0.25,
+    # outline each detection with MobileSAM (weights/mobile_sam.pt, ~40 MB, downloaded on first use):
+    # the grasp point and jaw angle then come from the object itself, not from its box
+    "detect_segment": True,
+    # the YOLO-World weights: a file in the repo root, or in weights/ (where a missing one downloads to).
+    # On the bench frame the medium v2 found both pairs of pliers for "yellow pliers" (0.67, 0.52), where
+    # the small v1 found one, plus three boxes on its parts; 12 ms a frame on the GPU
+    "detect_model": "yolov8m-worldv2.pt",
     # where "bring it to me" holds what was picked: toward the operator, up, a little to their right
     "handover_x": 310.0, "handover_y": 30.0, "handover_z": 240.0, "handover_pitch": -15.0,
     "show_grid": True, "show_tip": True, "show_markers": True,
@@ -136,6 +153,123 @@ def camera_centre(rvec, tvec):
     return (-R.T @ np.asarray(tvec, float).reshape(3, 1)).ravel()
 
 
+def merge_parts(boxes, inside=0.8, least=0.2):
+    """One box per object. YOLO-World boxes parts of an object as well as the whole: on the bench, a
+    pair of pliers came back as the whole, the jaws and the handles, three pickable targets with
+    different centres. NMS doesn't merge them, because a part overlaps the whole by less than its
+    IoU limit. A box that lies at least `inside` within a bigger one, and is at least `least` of its
+    area (smaller is more likely a separate object lying inside a loose box), is folded into it: the
+    bigger box stays, with the best confidence and name of the two. boxes: dicts with "box" (x1, y1,
+    x2, y2), "conf" and "name". Returns them most confident first."""
+    def area(b): return max(0.0, b[2] - b[0]) * max(0.0, b[3] - b[1])
+    kept = []
+    for d in sorted(boxes, key=lambda d: -area(d["box"])):
+        a = area(d["box"])
+        for k in kept:
+            K = k["box"]; b = d["box"]
+            ix = max(0.0, min(K[2], b[2]) - max(K[0], b[0])) * max(0.0, min(K[3], b[3]) - max(K[1], b[1]))
+            if a > 0 and ix / a >= inside and a >= least * area(K):
+                if d["conf"] > k["conf"]: k["conf"], k["name"] = d["conf"], d["name"]
+                break
+        else:
+            kept.append(dict(d))
+    return sorted(kept, key=lambda d: -d["conf"])
+
+
+def arm_in_box(box, chain_px, keep=0.5):
+    """Whether the arm's projected link chain (pixel points, shoulder first) passes through the middle
+    `keep` of a box: then the box is most likely the arm itself (the default prompts include "metal
+    tool" and "tool handle"), or an object under it that the arm hides part of."""
+    if not chain_px or len(chain_px) < 2: return False
+    x1, y1, x2, y2 = box; mx, my = (x2 - x1) * (1 - keep) / 2, (y2 - y1) * (1 - keep) / 2
+    r = (int(x1 + mx), int(y1 + my), max(1, int(x2 - x1 - 2 * mx)), max(1, int(y2 - y1 - 2 * my)))
+    for a, b in zip(chain_px, chain_px[1:]):
+        ok, _, _ = cv2.clipLine(r, (int(a[0]), int(a[1])), (int(b[0]), int(b[1])))
+        if ok: return True
+    return False
+
+
+def mean_axis(angles):
+    """Mean of axis directions in degrees, where a and a + 180 are the same line (a jaw-closing
+    direction): averaged as unit vectors at double the angle, so 179 and 1 average to 0, not 90."""
+    if not angles: return None
+    s = sum(math.sin(math.radians(2 * a)) for a in angles); c = sum(math.cos(math.radians(2 * a)) for a in angles)
+    if math.hypot(s, c) < 1e-9: return None
+    return (math.degrees(math.atan2(s, c)) / 2.0) % 180.0
+
+
+class Tracks:
+    """Objects followed from one detection round to the next, so the target is one object rather than
+    whichever box scored highest this round. Before, only the top box was followed: two objects trading
+    the top place reset it every round, and a spoken pick waiting for three steady frames timed out.
+
+    A detection joins the nearest track within `gate` mm (each track takes one detection a round, the
+    most confident first), or starts a new one; a track not seen for `keep` rounds is dropped. A track
+    reports the median of its last `window` positions, the axis mean of its jaw angles, and the name it
+    was given most often (one object can come back as "pen" one round and "pencil" the next).
+
+    The target is locked: once a track has been seen `steady` rounds running and is pickable, it stays
+    the target as long as it lives and stays pickable, however the confidences move."""
+
+    def __init__(self, gate=30.0, keep=5, window=7, steady=3):
+        self.gate, self.keep, self.window, self.steady = gate, keep, window, steady
+        self.tracks = []; self.lock = None; self._next = 1; self._target = None
+
+    def clear(self):
+        self.tracks = []; self.lock = None; self._target = None
+
+    def update(self, dets):
+        """Fold one round of detections (dicts with x, y, conf, name, closing, why) in. Each det gets the
+        id of its track as det["track"]."""
+        free = list(self.tracks); seen = set()
+        for d in sorted(dets, key=lambda d: -d["conf"]):
+            if d.get("why") == "weak": d["track"] = None; continue
+            t = min(free, key=lambda t: math.hypot(t["x"] - d["x"], t["y"] - d["y"]), default=None)
+            if t is None or math.hypot(t["x"] - d["x"], t["y"] - d["y"]) > self.gate:
+                t = {"id": self._next, "pos": deque(maxlen=self.window), "cl": deque(maxlen=self.window),
+                     "names": {}, "run": 0, "miss": 0}
+                self._next += 1; self.tracks.append(t)
+            else:
+                free.remove(t)
+            # a round it can't be picked in (the arm over it, say) doesn't count toward steady, and what
+            # was seen then - the arm inside its box and outline - is no part of its position or jaw angle
+            why = d.get("why")
+            if why is not None or t.get("dirty"): t["pos"].clear(); t["cl"].clear()
+            t["dirty"] = why is not None
+            t["pos"].append((d["x"], d["y"])); t["cl"].append(d.get("closing"))
+            t["names"][d["name"]] = t["names"].get(d["name"], 0) + 1
+            t["x"] = float(np.median([p[0] for p in t["pos"]])); t["y"] = float(np.median([p[1] for p in t["pos"]]))
+            t["conf"], t["why"], t["run"], t["miss"] = d["conf"], why, 0 if why is not None else t["run"] + 1, 0
+            d["track"] = t["id"]; seen.add(t["id"])
+        for t in self.tracks:
+            if t["id"] not in seen: t["miss"] += 1; t["run"] = 0
+        self.tracks = [t for t in self.tracks if t["miss"] <= self.keep]
+        self._relock()
+        self._target = self._make_target()       # published whole: read from other threads, never built there
+
+    def _relock(self):
+        live = {t["id"]: t for t in self.tracks}
+        t = live.get(self.lock)
+        if t is not None and t["why"] is None and t["miss"] == 0: return
+        if t is not None and t["miss"] == 0: self.lock = None                # seen, but no longer pickable
+        if t is not None and t["miss"]: return                              # a missed round or two: keep it
+        ok = [t for t in self.tracks if t["why"] is None and t["miss"] == 0 and t["run"] >= self.steady]
+        self.lock = max(ok, key=lambda t: t["conf"])["id"] if ok else None
+
+    def target(self):
+        """The locked track as a pick target, or None: x, y, closing, name, conf, id, run. Safe from any
+        thread: the server's control loop reads it (status) while the detection thread updates the tracks,
+        and building it there iterated deques the other thread was appending to."""
+        t = self._target
+        return None if t is None else dict(t)
+
+    def _make_target(self):
+        t = next((t for t in self.tracks if t["id"] == self.lock), None)
+        if t is None or t["why"] is not None or t["miss"] > 1: return None   # one missed round is a flicker
+        return {"x": t["x"], "y": t["y"], "closing": mean_axis([c for c in t["cl"] if c is not None]),
+                "name": max(t["names"], key=t["names"].get), "conf": t["conf"], "id": t["id"], "run": t["run"]}
+
+
 def find_camera(sysfs="/sys/class/video4linux"):
     """Pick the arm's camera on Linux: the first one plugged into a removable USB port.
 
@@ -219,7 +353,11 @@ class Vision:
         self.follow_overlay = None   # set by server.py while following: {lm, tip, pointing, target, state}
         self.click = None          # (x, y, u, v) in full-res pixels
         self.detect_on = False; self.prompts = ["screwdriver", "tool handle", "metal tool", "pen", "pencil"]
-        self.dets = []; self.track = deque(maxlen=5)
+        self.dets = []; self.tracks = Tracks()
+        self.frame_t = 0.0; self.dets_t = 0.0   # when the frame was taken, and the frame self.dets came from
+        # set by server.py: can_pick(x, y) says whether a pick could go straight down there, and arm_pts is
+        # the arm's link chain (3D, arm frame) as the control loop last commanded it
+        self.can_pick = None; self.arm_pts = None
         # camera controls and light (camctl.py)
         self.ctl = None; self.cam_ranges = {}; self.cam_notes = []
         self.light = None; self.light_n = 0; self.glare_markers = []
@@ -272,6 +410,8 @@ class Vision:
         d = DEFAULT_SETTINGS[key]
         if isinstance(d, bool): val = bool(val)
         elif key in ("pick_pitch", "follow_pitch"): val = None if val in (None, "") else float(val)
+        elif key == "pick_retries": val = max(0, int(round(float(val))))
+        elif key == "detect_model": val = str(val).strip() or DEFAULT_SETTINGS["detect_model"]
         elif key.startswith("cam_"): val = None if val in (None, "") and key in CAM_BLANK else int(round(float(val)))
         else: val = float(val)
         self.s[key] = val; self.save()
@@ -723,7 +863,7 @@ class Vision:
                 self.apply_camera()       # after the format is set and streaming: some cameras reset controls on it
                 for m in self.warn: self.log(m, "warn")
             frame = cv2.remap(raw, self.m1, self.m2, cv2.INTER_LINEAR)
-            self.frame = frame
+            self.frame_t = time.time(); self.frame = frame
             try:
                 corners, ids = self._update_pose(frame)
                 self._publish(frame, corners, ids)
@@ -793,6 +933,99 @@ class Vision:
             self.log(f"camera pose {'HEALTHY' if ok else 'UNHEALTHY'}: {msg} | {self.diag}",
                      "ok" if ok else "err")
 
+    def table_pts(self, uv, raw=True):
+        """pixel_to_table for many pixels at once: an (N, 2) array in, (N, 2) arm-frame mm out (NaN where
+        a ray misses the table)."""
+        uv = np.asarray(uv, np.float64).reshape(-1, 2)
+        n = cv2.undistortPoints(uv.reshape(-1, 1, 2).astype(np.float32), self.K, self.Z).reshape(-1, 2)
+        R, _ = cv2.Rodrigues(self.rvec)
+        cam = (-R.T @ self.tvec).ravel(); rays = (R.T @ np.column_stack([n, np.ones(len(n))]).T).T
+        a, b, c = self.plane; c += self.s["object_z"]
+        den = rays[:, 2] - a * rays[:, 0] - b * rays[:, 1]
+        with np.errstate(divide="ignore", invalid="ignore"):
+            t = (a * cam[0] + b * cam[1] + c - cam[2]) / den
+        t[(np.abs(den) < 1e-9) | (t <= 0)] = np.nan
+        xy = cam[:2] + t[:, None] * rays[:, :2]
+        return xy if raw else xy + np.array([self.s["x_trim"], self.s["y_trim"]])
+
+    @staticmethod
+    def _axes(P, w):
+        """Long-axis angle (radians), and the spread along / across it, of table points P (N, 2) weighted w."""
+        m = np.average(P, axis=0, weights=w); C = np.cov((P - m).T, aweights=w)
+        w, v = np.linalg.eigh(C)                       # ascending
+        ang = math.atan2(v[1, 1], v[0, 1])
+        return ang, math.sqrt(max(w[1], 0.0)), math.sqrt(max(w[0], 0.0))
+
+    def _footprint(self, mask, off=(0, 0)):
+        """Where and how to grip an object, from its outline (a binary mask, offset `off` in the frame),
+        worked out on the table rather than in the image (the camera looks down at an angle, so pixel
+        distances and angles are foreshortened differently each way).
+
+        The grasp point is the object's area centroid when that is solidly on the object; otherwise (an
+        open pair of pliers has its centroid in the gap between the handles) the nearest point of the
+        object that is at least 60% as thick as its thickest. The jaws close across the long axis of the
+        object around that point (within 3x its thickness), and their width is the object's extent across
+        that axis there. An object that isn't elongated there (a coin, a ball) gets no jaw angle.
+
+        Returns x, y (arm-frame mm, untrimmed), closing (table degrees, or None), width and length (mm),
+        line (the axis, two pixel points, for drawing) and outline (pixel points), or None."""
+        cs, _ = cv2.findContours(mask, cv2.RETR_EXTERNAL, cv2.CHAIN_APPROX_SIMPLE)
+        if not cs: return None
+        c = max(cs, key=cv2.contourArea)
+        if cv2.contourArea(c) < 30: return None
+        solid = np.zeros_like(mask); cv2.drawContours(solid, [c], -1, 255, -1)
+        ys, xs = np.nonzero(solid)
+        step = max(1, int(math.sqrt(len(xs) / 4000)))   # a few thousand pixels are plenty
+        pix = np.column_stack([xs[::step], ys[::step]]).astype(np.float64) + off
+        # sampled evenly in pixels, which covers less table near the camera than far from it: each sample
+        # is weighted by the table area its pixel covers
+        P = self.table_pts(pix); Pu = self.table_pts(pix + [1.0, 0.0]); Pv = self.table_pts(pix + [0.0, 1.0])
+        W = np.abs((Pu[:, 0] - P[:, 0]) * (Pv[:, 1] - P[:, 1]) - (Pu[:, 1] - P[:, 1]) * (Pv[:, 0] - P[:, 0]))
+        ok = ~(np.isnan(P).any(axis=1) | np.isnan(W)); P, W = P[ok], W[ok]
+        if len(P) < 10: return None
+        cx, cy = np.average(P, axis=0, weights=W)
+        dt = cv2.distanceTransform(solid, cv2.DIST_L2, 5)
+        g = self.project([[cx, cy, self.table_z(cx, cy) + self.s["object_z"]]])[0] - np.array(off)
+        gu, gv = int(round(g[0])), int(round(g[1]))
+        thick = float(dt.max())
+        inside = 0 <= gv < dt.shape[0] and 0 <= gu < dt.shape[1] and dt[gv, gu] >= 0.6 * thick
+        if inside:
+            gp = np.array([gu, gv], np.float64)
+        else:
+            vv, uu = np.nonzero(dt >= 0.6 * thick)
+            k = int(np.argmin((uu - g[0]) ** 2 + (vv - g[1]) ** 2)); gp = np.array([uu[k], vv[k]], np.float64)
+        G = self.table_pts([gp + off])[0]
+        if np.isnan(G).any(): return None
+        # thickness in mm at the grasp, from the pixel thickness and the local scale
+        T2 = self.table_pts([gp + off + np.array([thick, 0.0])])[0]
+        r = 3.0 * max(5.0, float(np.hypot(*(T2 - G))))
+        k = np.hypot(P[:, 0] - G[0], P[:, 1] - G[1]) <= r
+        if k.sum() < 10: k = np.ones(len(P), bool)
+        ang, sl, sw = self._axes(P[k], W[k])
+        ax, ay = math.cos(ang), math.sin(ang)
+        along = (P[:, 0] - G[0]) * ax + (P[:, 1] - G[1]) * ay; across = -(P[:, 0] - G[0]) * ay + (P[:, 1] - G[1]) * ax
+        band = k & (np.abs(along) <= 5.0)
+        width = float(across[band].max() - across[band].min()) if band.sum() >= 2 else 2.0 * float(np.hypot(*(T2 - G)))
+        closing = (math.degrees(ang) + 90.0) % 180.0 if sl >= 1.3 * max(sw, 1e-6) else None
+        tz = self.table_z(*G) + self.s["object_z"]; h = 0.5 * float(along[k].max() - along[k].min())
+        a, b = self.project([[G[0] - ax * h, G[1] - ay * h, tz], [G[0] + ax * h, G[1] + ay * h, tz]])
+        outline = cv2.approxPolyDP(c, 1.5, True).reshape(-1, 2) + np.array(off, np.int32)
+        return {"x": float(G[0]), "y": float(G[1]), "closing": closing, "width": width,
+                "length": float(along.max() - along.min()),
+                "line": (tuple(map(float, a)), tuple(map(float, b))), "outline": outline.astype(np.int32)}
+
+    def _segment(self, sam, frame, boxes):
+        """MobileSAM masks for the boxes (full-frame uint8, one per box; None where it found nothing)."""
+        if not boxes: return []
+        r = sam.predict(frame, bboxes=[list(b) for b in boxes], verbose=False)[0]
+        if r.masks is None: return [None] * len(boxes)
+        H, W = frame.shape[:2]; out = []
+        for m in r.masks.data.cpu().numpy():
+            m = (m > 0.5).astype(np.uint8) * 255
+            if m.shape != (H, W): m = cv2.resize(m, (W, H), interpolation=cv2.INTER_NEAREST)
+            out.append(m if m.any() else None)
+        return (out + [None] * len(boxes))[:len(boxes)]
+
     def _axis(self, frame, box):
         H, W = frame.shape[:2]
         x1, y1, x2, y2 = [int(v) for v in box]
@@ -822,50 +1055,112 @@ class Vision:
         return (axis + 90.0) % 180.0, (p1, p2)      # jaws close ACROSS the long axis
 
     # ---------- detection thread ----------
+    def _load_sam(self):
+        """MobileSAM, or None (logged once) when it can't be had: detection then falls back to the old
+        threshold-in-the-box axis, which assumes a dark object on a light table."""
+        try:
+            from ultralytics import SAM
+            (self.here / "weights").mkdir(exist_ok=True)
+            self.log("Loading MobileSAM for object outlines (the first time downloads ~40 MB)...")
+            sam = SAM(str(self.here / "weights" / "mobile_sam.pt")); self.log("MobileSAM ready.")
+            return sam
+        except Exception as e:
+            self.log(f"MobileSAM unavailable ({e}); jaw angles come from the box, and are only good for a dark "
+                     "object on a light table", "warn")
+            return False
+
+    FALLBACK_MODEL = "yolov8s-world.pt"
+
+    def _model_path(self, name):
+        """Where the weights `name` are: the repo root (where yolov8s-world.pt has always been), else weights/,
+        which is also where ultralytics downloads a missing one to."""
+        p = Path(name)
+        if p.is_absolute(): return str(p)
+        for d in (self.here, self.here / "weights"):
+            if (d / name).exists(): return str(d / name)
+        (self.here / "weights").mkdir(exist_ok=True)
+        return str(self.here / "weights" / name)
+
+    def _load_model(self, name):
+        """YOLO-World `name`, or the old small model when that can't be had (offline, say). (model, name)."""
+        from ultralytics import YOLOWorld
+        self.log(f"Loading YOLO-World {name} (the first time downloads it)...")
+        try:
+            m = YOLOWorld(self._model_path(name)); self.log("YOLO-World ready."); return m, name
+        except Exception as e:
+            if name == self.FALLBACK_MODEL: raise
+            self.log(f"{name} unavailable ({e}); using {self.FALLBACK_MODEL}", "warn")
+            return YOLOWorld(self._model_path(self.FALLBACK_MODEL)), self.FALLBACK_MODEL
+
     def _detect_loop(self):
-        model, applied = None, None
+        model, applied, sam, want = None, None, None, None
         while self.running:
             if not self.detect_on or self.rvec is None or self.frame is None:
                 # stale detections would stay drawn on the stream and stay pickable after Detect is switched off
-                if self.dets or self.track: self.dets = []; self.track.clear()
+                if self.dets or self.tracks.tracks: self.dets = []; self.tracks.clear()
                 time.sleep(0.1); continue
             try:
-                if model is None:
-                    self.log("Loading YOLO-World (first time takes a while)...")
-                    from ultralytics import YOLOWorld
-                    model = YOLOWorld("yolov8s-world.pt"); self.log("YOLO-World ready.")
+                if model is None or want != self.s.get("detect_model"):
+                    want = self.s.get("detect_model") or self.FALLBACK_MODEL
+                    model, _ = self._load_model(want); applied = None
                 if applied != self.prompts:
-                    model.set_classes(self.prompts); applied = list(self.prompts)
-                frame = self.frame
-                dets = []
-                for r in model.predict(frame, conf=0.18, verbose=False):
+                    model.set_classes(self.prompts); applied = list(self.prompts); self.tracks.clear()
+                frame, frame_t = self.frame, self.frame_t
+                boxes = []
+                # agnostic: one object found as both "pen" and "pencil" is one box, not two
+                for r in model.predict(frame, conf=0.18, verbose=False, agnostic_nms=True):
                     for b in r.boxes:
-                        x1, y1, x2, y2 = [float(v) for v in b.xyxy[0].cpu().numpy()]
-                        xy = self.pixel_to_table((x1 + x2) / 2, (y1 + y2) / 2)
-                        if not xy: continue
-                        ax = self._axis(frame, (x1, y1, x2, y2))
-                        dets.append({"box": (x1, y1, x2, y2), "conf": float(b.conf[0]), "x": xy[0], "y": xy[1],
-                                     "closing": ax[0] if ax else None, "line": ax[1] if ax else None,
-                                     "name": str(r.names.get(int(b.cls[0]), "?"))})
-                dets.sort(key=lambda d: -d["conf"])
+                        boxes.append({"box": tuple(float(v) for v in b.xyxy[0].cpu().numpy()), "conf": float(b.conf[0]),
+                                      "name": str(r.names.get(int(b.cls[0]), "?"))})
+                dets = []
+                arm = self.arm_pts; chain = [tuple(p) for p in self.project(arm[1:])] if arm is not None else None
+                boxes = merge_parts(boxes)
+                if self.s.get("detect_segment", True) and sam is None: sam = self._load_sam()
+                masks = self._segment(sam, frame, [d["box"] for d in boxes]) if self.s.get("detect_segment", True) and sam else []
+                for i, d in enumerate(boxes):
+                    x1, y1, x2, y2 = d["box"]
+                    fp = self._footprint(masks[i]) if i < len(masks) and masks[i] is not None else None
+                    if fp:     # the object's own centre and long axis, laid onto the table
+                        xy = (fp["x"] + self.s["x_trim"], fp["y"] + self.s["y_trim"])   # as pixel_to_table
+                        dets.append({**d, "x": xy[0], "y": xy[1], "closing": fp["closing"], "line": fp["line"],
+                                     "width": fp["width"], "length": fp["length"], "outline": fp["outline"],
+                                     "why": self._why_not(d, xy, chain)})
+                        continue
+                    xy = self.pixel_to_table((x1 + x2) / 2, (y1 + y2) / 2)
+                    if not xy: continue
+                    ax = self._axis(frame, d["box"])
+                    dets.append({**d, "x": xy[0], "y": xy[1], "closing": ax[0] if ax else None, "line": ax[1] if ax else None,
+                                 "width": None, "length": None, "outline": None, "why": self._why_not(d, xy, chain)})
                 if not self.detect_on: continue   # switched off during inference: drop the result
-                if dets:
-                    best = dets[0]
-                    if self.track and math.hypot(best["x"] - self.track[-1][0], best["y"] - self.track[-1][1]) > 20: self.track.clear()
-                    self.track.append((best["x"], best["y"]))
-                else:
-                    self.track.clear()
-                self.dets = dets
+                self.tracks.update(dets)
+                self.dets = dets; self.dets_t = frame_t
             except Exception as e:
                 self.log(f"detection error: {e}", "err"); self.detect_on = False
             time.sleep(0.03)
 
+    def _why_not(self, d, xy, chain):
+        """Why a detection can't be picked: "weak" (under detect_conf), "arm" (the arm runs through it),
+        "reach" (no straight way down onto it), or None when it can."""
+        if d["conf"] < float(self.s.get("detect_conf", 0.25)): return "weak"
+        if arm_in_box(d["box"], chain): return "arm"
+        try:
+            if self.can_pick is not None and not self.can_pick(*xy): return "reach"
+        except Exception:
+            return "reach"
+        return None
+
     def best_target(self):
-        """Most confident detection, position = median of the last few frames (less jitter)."""
-        if not self.detect_on or not self.dets or not self.track: return None
-        d = self.dets[0]
-        return {"x": float(np.median([p[0] for p in self.track])), "y": float(np.median([p[1] for p in self.track])),
-                "closing": d["closing"], "name": d["name"], "conf": d["conf"]}
+        """The locked target (see Tracks): an object seen steadily for a few rounds that can be picked, its
+        position the median of its last few, its jaw angle their mean. None when there is none."""
+        if not self.detect_on: return None
+        return self.tracks.target()
+
+    def near(self, x, y, r, name=None, skip=()):
+        """The detection nearest (x, y), within r mm, named `name` if given and not flagged with any of
+        `skip` (see _why_not), or None."""
+        ds = [d for d in self.dets if (name is None or d["name"] == name) and d.get("why") not in skip
+              and math.hypot(d["x"] - x, d["y"] - y) <= r]
+        return min(ds, key=lambda d: math.hypot(d["x"] - x, d["y"] - y), default=None)
 
     def click_at(self, nu, nv):
         W, H = self.res
@@ -912,13 +1207,23 @@ class Vision:
             _, _, u, v = self.click
             cv2.drawMarker(d, P(u, v), (255, 0, 255), cv2.MARKER_TILTED_CROSS, 24, 2)
             cv2.putText(d, f"{self.click[0]:.0f},{self.click[1]:.0f}", (P(u, v)[0] + 12, P(u, v)[1] + 4), cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 0, 255), 1)
-        for k, dt in enumerate(self.dets):
-            x1, y1, x2, y2 = dt["box"]; col = (255, 100, 0) if k == 0 else (140, 90, 40)
+        for dt in self.dets:
+            why = dt.get("why")
+            if why == "weak": continue                    # kept for checking a pick, not worth drawing
+            x1, y1, x2, y2 = dt["box"]
+            # bright: the locked target; dim: pickable, not (yet) the target; grey: can't be picked
+            col = (128, 128, 128) if why else (255, 100, 0) if dt.get("track") == self.tracks.lock else (140, 90, 40)
             cv2.rectangle(d, P(x1, y1), P(x2, y2), col, 2)
             cv2.putText(d, f"{dt['name']} {dt['conf']:.2f} X{dt['x']:.0f} Y{dt['y']:.0f}" +
-                        (f" jaws {dt['closing']:.0f}" if dt["closing"] is not None else ""), (P(x1, y1)[0], P(x1, y1)[1] - 6),
+                        (f" jaws {dt['closing']:.0f}" if dt["closing"] is not None and not why else "") +
+                        {"reach": " - out of reach", "arm": " - the arm?"}.get(why, ""), (P(x1, y1)[0], P(x1, y1)[1] - 6),
                         cv2.FONT_HERSHEY_SIMPLEX, 0.5, col, 1)
-            if dt["line"]: cv2.line(d, P(*dt["line"][0]), P(*dt["line"][1]), (0, 0, 255), 2)
+            if dt.get("outline") is not None:
+                cv2.polylines(d, [np.array([P(u, v) for u, v in dt["outline"]], np.int32)], True, col, 1)
+            if dt["line"] and not why:
+                cv2.line(d, P(*dt["line"][0]), P(*dt["line"][1]), (0, 0, 255), 2)
+                if dt.get("outline") is not None:      # the grasp point: the middle of the axis line
+                    cv2.circle(d, P((dt["line"][0][0] + dt["line"][1][0]) / 2, (dt["line"][0][1] + dt["line"][1][1]) / 2), 5, (0, 0, 255), -1)
         errs = list(self.err.values())
         if not pose:
             msg, col = "SEARCHING FOR ALL 4 MARKERS", (0, 0, 255)
@@ -1034,8 +1339,11 @@ class Vision:
                     "mean": round(self.light["mean"], 1), "sat": round(self.light["sat"], 4), "dark": round(self.light["dark"], 3),
                     "verdict": camctl.verdict(self.light), "glare_markers": self.glare_markers},
                 "cam": {"controls": self.ctl is not None, "ranges": self.cam_ranges, "notes": self.cam_notes, "ae": self.ae},
+                "target": (lambda t: None if t is None else {k: (round(v, 1) if isinstance(v, float) else v) for k, v in t.items()})(self.best_target()),
                 "dets": [{"name": d["name"], "conf": round(d["conf"], 2), "x": round(d["x"], 1), "y": round(d["y"], 1),
-                          "closing": None if d["closing"] is None else round(d["closing"], 1)} for d in self.dets[:5]],
+                          "closing": None if d["closing"] is None else round(d["closing"], 1), "why": d.get("why"),
+                          "width": None if d.get("width") is None else round(d["width"], 1)}
+                         for d in self.dets if d.get("why") != "weak"][:5],
                 "click": None if self.click is None else {"x": round(self.click[0], 1), "y": round(self.click[1], 1),
                                                           "z": round(self.table_z(self.click[0], self.click[1]), 1)},
                 "jaw": self.jaw_deg}

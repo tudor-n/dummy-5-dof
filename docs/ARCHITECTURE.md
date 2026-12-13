@@ -56,11 +56,30 @@ before using it. `joint_angles()` returns only the four arm joints; wrist roll i
 separately by `roll_angle()` because it affects the tool offset but not the link chain.
 
 **Picking.** `start_pick` → `pick_seq`: open the gripper, set wrist roll from the object's
-jaw-closing angle, hover, descend strictly, close, lift back to hover, and **stay there
+jaw-closing angle, hover, descend straight down, close, lift straight back to hover, and **stay there
 holding it**, the gripper braked. `S.held` records what it holds and where it came from;
 the state broadcast carries it. It runs as a cancellable asyncio task (`S.pick_task`); STOP
 cancels it and brakes the gripper. `start_pick` refuses outright when the camera pose is
 unhealthy, and while something is already held. From the hold:
+
+**Straight down, straight up.** The descent, the lift and a put-down follow `vertical_path()`:
+an exact IK waypoint every 10 mm on the vertical line through the object, solved before anything
+moves, so a pick that can't finish never starts. It's solved from the bottom: the grasp at the
+pitch nearest `pick_pitch` (blank: as near straight down as reaches), then each height above at
+the pitch nearest the one below, never jumping more than 6°. One pitch can't do it: at hover
+height the wrist reaches only pitches 30-40° shallower than at the table, and the control loop
+interpolates joints, so the old two-point move swung the tool through an arc up to 14 mm off
+the line, into the object. `run_path()` moves on to the next waypoint without stopping, and
+the last 40 mm above the table go at 25 °/s. At the bottom it waits `pick_settle` (0.5 s) before
+closing: `arrive()` only knows the commanded position, and the servos trail it, more so loaded,
+so without the wait the jaws could close while the arm was still coming down.
+
+**Did it really pick it up?** With Detect on and a named object, the pick brakes the jaws after the
+lift and watches three fresh detection rounds (`verify_grasp()`). If the object is still seen within
+40 mm of where it was in most of them, the pick missed: it logs PICK MISSED, holds nothing, and tries
+again from where the camera sees it now, `pick_retries` times (default 1), before giving up. A clear
+spot only means the camera no longer sees it there: the arm can hide a missed object from the
+camera, so "PICK check" is a good sign, not proof. A click pick (no name) or Detect off skips the check.
 
 | Action | Does |
 |---|---|
@@ -155,9 +174,35 @@ all. Replacing PnP with a homography would have silently absorbed a 95 mm shape 
 homography also has no camera position to cast a ray from, so it cannot handle a point above
 the table.
 
-**Detection thread.** Lazily loads YOLO-World with editable text prompts. `_axis()` finds
-each object's long axis with Otsu plus `fitLine`, then converts it to a jaw-closing angle
-in table coordinates, because a gripper has to close *across* a pen, not along it.
+**Detection thread.** Lazily loads YOLO-World with editable text prompts: `detect_model`, by default
+`yolov8m-worldv2.pt` (downloaded into `weights/` the first time; the old `yolov8s-world.pt` is the
+fallback when it can't be had). On the bench frame the medium v2 found both pairs of pliers for
+"yellow pliers" where the small v1 found one, and costs 12 ms a frame on the GPU. NMS runs across classes
+(one object is one box, not a "pen" and a "pencil"), and `merge_parts()` folds a box lying mostly
+inside a bigger one into it: YOLO-World boxes the jaws, the handles and the whole of one pair of
+pliers separately, and each used to be a pickable target with its own centre. Each detection is then
+marked with why it can't be picked, if it can't: `weak` (under `detect_conf`, 0.25; kept only for
+checking a pick, not drawn), `arm` (the arm's projected link chain runs through the middle of the
+box: the default prompts include "metal tool"), or `reach` (`can_pick()` in server.py finds no
+straight way down onto it). Those are drawn grey and never become the target.
+
+**The target.** `Tracks` follows objects from round to round: a detection joins the nearest track
+within 30 mm or starts one, and a track unseen for 5 rounds is dropped. A track's position is the
+median of its last 7, its jaw angle their axis mean (`mean_axis()`: doubled angles, so 179° and 1°
+average to 0°, not 90°), its name the one it got most often. Once a pickable track has been seen 3
+rounds running it is locked as the target, and it stays the target while it lives and stays
+pickable, however the confidences move: before, only the top box was followed, so two objects
+trading the top place reset it every round and a spoken pick waiting for three steady frames
+timed out. `best_target()` returns the lock; the Pick button waits for one. Each box is then
+outlined by MobileSAM (`weights/mobile_sam.pt`, ~40 MB, downloaded the first time Detect runs;
+`detect_segment` in vision.json turns it off) and `_footprint()` lays the outline onto the table,
+where the camera's foreshortening no longer distorts distances and angles. The grasp point is the
+outline's area centroid when that is solidly on the object, otherwise the nearest part at least 60%
+as thick as the thickest: an open pair of pliers has its centroid in the gap between the handles.
+The jaws close across the object's long axis *around that point*, and the object's width across it
+there is reported. Something round there gets no jaw angle, and the wrist roll is left alone. When
+MobileSAM can't be had, `_axis()` falls back to the old way: Otsu inside the box plus `fitLine`,
+which only works for a dark object on a light table (it found garbage angles on the black mat).
 
 **Calibration data** lives in `vision.json`: arm-measured marker positions, the raw
 `touched` recordings (with the wrist pitch and roll each was taken at), pick settings, and
