@@ -412,6 +412,11 @@ def test_appy_own_order_is_plain_in_focus():
     L = life(); _asks(L, 4); L.appy("appy_tease", ctx())
     b = L.react("yes", ctx(), intent="appy_own"); assert b.kind == "gesture"    # inside the cooldown
 
+def test_appy_own_order_is_plain_in_quiet_hours_and_starts_no_cooldown():
+    L = life(); _asks(L, 4); b = L.react("yes", ctx(quiet=(0, 23)), intent="appy_own")
+    assert b.kind == "gesture" and b.names == ("nod",) and b.report is None and not b.spot
+    assert L.appy("appy_tease", ctx()) is not None            # no cooldown was started
+
 def test_tudor_asked_is_unchanged():
     L = life(); _asks(L, 4); a = L.react("praise", ctx())
     L = life(); _asks(L, 4); b = L.react("praise", ctx(), intent="tudor_asked")

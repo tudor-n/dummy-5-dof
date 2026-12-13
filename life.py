@@ -317,7 +317,7 @@ class Life:
         if feed:
             self.mood.feed(FEEDS.get(reaction, "command"))
         self._bump(); self._rest_told = False
-        if intent == "appy_own" and ctx.mode != "off" and not ctx.calm and self._appy_free():
+        if intent == "appy_own" and not self._appy_calm(ctx) and self._appy_free():
             return self._own_order(reaction, ctx)
         if ctx.mode == "off":
             if reaction == "trick":
@@ -329,6 +329,10 @@ class Life:
         return self._shaped("gesture", names, ctx, reaction, 0.7 if when == "low" else 1.0)
 
     # ------------------------------------------------------------------- Appy's intents (Part C)
+
+    def _appy_calm(self, ctx):
+        """No comebacks or attitude: he is off, Appy is in focus, or it is quiet hours."""
+        return ctx.mode == "off" or ctx.calm or in_quiet(self.mood.wall().hour, ctx.quiet)
 
     def _appy_free(self):
         return self._appy_at is None or self.clock() - self._appy_at >= APPY_REACT_GAP_S
@@ -360,7 +364,7 @@ class Life:
         about = intent == "appy_about"
         if not about:
             self.mood.feed(intent)
-        if ctx.mode == "off" or ctx.calm or in_quiet(self.mood.wall().hour, ctx.quiet):
+        if self._appy_calm(ctx):
             return None
         now = self.clock()
         if about:
