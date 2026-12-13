@@ -1,6 +1,6 @@
 """Offline tests for the life glue in server.py: spoken reactions go through Life, the mood is saved,
 the beeps follow the mood, and the life settings validate. Run with:  python test_life_server.py"""
-import asyncio, copy, json, math, pathlib, random, sys, tempfile, time, types
+import asyncio, copy, io, json, math, pathlib, random, sys, tempfile, time, types
 from datetime import datetime
 
 import finger, hearing, life
@@ -2030,6 +2030,55 @@ def test_one_good_boy_heard_by_both_ears_feeds_once_whichever_comes_first():
             want = 0.25 if order in ("ear, relay 25 s later", "relay, ear") else 0.5
             assert abs(sv.LIFE.mood.score_now() - want) < 1e-3, (order, sv.LIFE.mood.score_now())
         _with_appy(go, life_mode="dozing")
+
+
+def test_appy_say_turns_away_bad_text_or_intent_before_anything_moves():
+    """A lone surrogate (not text) is a 400 before anything starts, not a 500 after the tilt has; a non-string intent
+    is a 400; an empty or null intent is Tudor's relay, as no intent. A console that can't show a line still logs."""
+    async def go():
+        _appy_on(); clk = _Clock(); _alive(clk); S.speed = 120.0; _spot("appy", 50.0)
+        async def say(body):
+            resp = await sv.appy_say(_Req(body)); return resp.status, json.loads(resp.body)
+        for body in ({"text": "\u0000\udcff", "intent": "appy_about"}, {"text": "Dummy, wave", "intent": "appy_\udcff"},
+                     {"text": "Dummy, wave", "intent": 42}, {"text": "Dummy, wave", "intent": ["appy_own"]},
+                     {"text": "Dummy, wave", "intent": False}, {"text": "Dummy, wave", "intent": {}}):
+            st, r = await say(body)
+            assert st == 400 and r["ok"] is False and r["result"], (body, st, r)
+        await asyncio.sleep(0.5)
+        assert _idle() and S.cur == START and not _reports(), (S.voice_task, S.cur, _reports())
+        for intent in ("", None):                                            # Tudor's relay, as with no intent
+            st, r = await say({"text": "Dummy, wave", "intent": intent})
+            assert st == 200 and r["ok"] and r["result"] == "waved", (intent, r)
+            assert (await _appy_done(r["id"]))["ok"]
+            sv.APPY.feed.clear()
+        out = sys.stdout
+        sys.stdout = io.TextIOWrapper(io.BytesIO(), encoding="ascii")        # (a Windows console redirected to a file)
+        try: sv.log('Appy: "Dummy, wave \U0001F44B" -> waved')
+        finally: sys.stdout = out
+    _hooked(go, life_mode="dozing", idle_every=600.0)
+
+
+def test_appy_presence_takes_numbers_a_float_cant_hold():
+    async def go():
+        _appy_on(); sv.LIFE = _life()
+        for away, t in ((10 ** 400, 10 ** 400), (float("nan"), float("inf")), (-(10 ** 400), float("-inf"))):
+            resp = await sv.appy_presence(_Req({"place": "desk", "away_s": away, "t": t}))
+            assert resp.status == 200, (away, resp.status)
+            body, _ = sv.APPY.presence()
+            assert body["away_s"] is None and abs(body["t"] - time.time()) < 5.0, body
+        resp = await sv.appy_presence(_Req({"place": "desk", "away_s": 3600, "t": 1234.5}))
+        body, _ = sv.APPY.presence()
+        assert body["away_s"] == 3600.0 and body["t"] == 1234.5, body
+    _with_appy(go)
+
+
+def test_appy_state_lists_the_intents_that_are_talk():
+    """Appy's contract: the intents DUMMY treats as talk, never as orders, from the one constant."""
+    async def go():
+        _appy_on()
+        st = await _appy(sv.appy_state_handler)
+        assert st["talk_intents"] == ["appy_tease", "appy_praise", "appy_about"] == list(sv.APPY_TALK_INTENTS), st
+    _with_appy(go)
 
 
 # --------------------------------------------------------------------------- the chatty test mode

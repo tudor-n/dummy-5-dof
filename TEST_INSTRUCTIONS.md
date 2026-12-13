@@ -662,6 +662,8 @@ running (banter) and DUMMY's mode Awake. Turn on **Chatty test** only if you wan
 14. **The Personality page.** Tudor's place shows as "Tudor: at the bench" (or "Tudor: unknown" with no Appy or
     no presence for 2 minutes). The spot row reads "Save:" before its buttons. The buttons do not overlap the
     Chatty test switch, the mood bars, the level meter or the note.
+15. **What Appy reads.** `curl -s localhost:8080/appy/state` has `"talk_intents": ["appy_tease", "appy_praise",
+    "appy_about"]`: the intents he takes as talk, never as orders.
 
 ---
 

@@ -359,7 +359,9 @@ NEWLOGS = []                           # drained by control_loop and broadcast
 
 def log(msg, lvl="info"):
     e = {"type": "log", "t": time.strftime("%H:%M:%S"), "lvl": lvl, "msg": msg}
-    print(f"[{lvl}] {msg}"); LOGQ.append(e); NEWLOGS.append(e)
+    try: print(f"[{lvl}] {msg}")
+    except UnicodeEncodeError: print(f"[{lvl}] {msg}".encode("ascii", "backslashreplace").decode())   # a console that can't show it
+    LOGQ.append(e); NEWLOGS.append(e)
     APPY.job_log(lvl, msg)      # how an Appy job went (see appy_link.py)
 
 def tool_from_tgt():
@@ -2733,7 +2735,8 @@ def appy_state():
             "life_mode": life_mode(), "pose": pose, "own_move": own, "life_chatty": life_chatty(),
             "held": (S.held["name"] or "something") if S.held else None,
             "voice_mode": HEAR.s["mode"] if HEAR is not None else "unavailable",
-            "appy_mode": APPY.mode, "seq": APPY.seq}
+            "appy_mode": APPY.mode, "seq": APPY.seq,
+            "talk_intents": list(APPY_TALK_INTENTS)}     # Appy's words he takes as talk, never as orders
 
 def _appy_json(d, status=200): return web.json_response(d, status=status, headers={"Cache-Control": "no-store"})
 
@@ -2771,7 +2774,13 @@ async def appy_say(req):
     if not _appy_local(req): return _appy_json({"ok": False, "result": "Appy only, from this computer"}, 403)
     b = await _appy_body(req)
     text = str(b.get("text", ""))[:300]; need_wake = bool(b.get("need_wake"))
-    intent = str(b.get("intent") or "tudor_asked")[:40]
+    intent = b.get("intent")
+    if intent is not None and not isinstance(intent, str):      # (0 or false: not something Appy meant, nor Tudor)
+        return _appy_json({"ok": False, "kind": "error", "id": None, "pending": False, "result": "intent must be a string"}, 400)
+    intent = (intent or "tudor_asked")[:40]                     # none, null or "": Tudor's request relayed
+    try: (text + intent).encode("utf-8")
+    except UnicodeEncodeError:                                  # a lone surrogate: turned away before anything starts
+        return _appy_json({"ok": False, "kind": "error", "id": None, "pending": False, "result": "text and intent must be valid Unicode"}, 400)
     if HEAR is None: return _appy_json({"ok": False, "kind": "error", "result": "DUMMY's voice module didn't load"})
     m = HEAR.matcher.match(text, need_wake=need_wake)
     base = {"kind": m["kind"], "cmd": m.get("cmd"), "id": None, "pending": False}
@@ -2895,10 +2904,13 @@ async def appy_presence(req):
     b = await _appy_body(req)
     if b.get("place") not in appy_link.PLACES:
         return _appy_json({"ok": False, "result": f"place must be one of {', '.join(appy_link.PLACES)}"}, 400)
-    away = b.get("away_s")
-    body = {"place": b["place"], "first_today": bool(b.get("first_today")),
-            "away_s": float(away) if isinstance(away, (int, float)) else None,
-            "t": float(b["t"]) if isinstance(b.get("t"), (int, float)) else time.time()}
+    def num(v):                 # a finite float, or None (not a number, NaN, inf, or an integer too big for a float)
+        try: v = float(v) if isinstance(v, (int, float)) else None
+        except OverflowError: return None
+        return v if v is not None and math.isfinite(v) else None
+    t = num(b.get("t"))
+    body = {"place": b["place"], "first_today": bool(b.get("first_today")), "away_s": num(b.get("away_s")),
+            "t": time.time() if t is None else t}
     APPY.set_presence(body)
     if APPY_ON_PRESENCE is not None:
         try: await APPY_ON_PRESENCE(body)
