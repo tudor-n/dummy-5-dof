@@ -70,8 +70,10 @@ pitch nearest `pick_pitch` (blank: as near straight down as reaches), then each 
 the pitch nearest the one below, never jumping more than 6°. One pitch can't do it: at hover
 height the wrist reaches only pitches 30-40° shallower than at the table, and the control loop
 interpolates joints, so the old two-point move swung the tool through an arc up to 14 mm off
-the line, into the object. `run_path()` moves on to the next waypoint without stopping, and
-the last 40 mm above the table go at 25 °/s. At the bottom it waits `pick_settle` (0.5 s) before
+the line, into the object. `run_path()` moves on to the next waypoint without stopping, the
+joints stepping linearly at the speed slider's pace between them and easing only into the last
+one, so the arm doesn't slow into every waypoint and lurch every 10 mm. A pick goes down and
+up at the slider's speed; a put-down goes the last 40 mm above the table at 25 °/s. At the bottom it waits `pick_settle` (0.5 s) before
 closing: `arrive()` only knows the commanded position, and the servos trail it, more so loaded,
 so without the wait the jaws could close while the arm was still coming down.
 

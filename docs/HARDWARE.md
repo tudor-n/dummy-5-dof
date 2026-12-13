@@ -178,14 +178,17 @@ gripper value is 100, which for this servo means "open slowly", not a position. 
 it drove the jaws into their stop and stalled there until STOP. So the Start pose button (and
 "Dummy, start pose") and turning Live on both put the gripper on the 90 brake instead.
 
-Picks time the gripper instead of positioning it. Open drives `grip_open` for `grip_open_s`
-(1.5 s) and then brakes; close drives `grip_close` for `grip_close_s` (1.5 s) and keeps squeezing
-through the lift. Before, a pick's open kept driving until the jaws closed, so the servo sat
-stalled in its open stop for the whole approach, several seconds every pick. Put down opens for
-`grip_open_s` as well. **Measure `grip_open_s` once:** close the jaws fully (hold Close until
+Picks time the gripper instead of positioning it. A pick's open drives `grip_open` from the
+start and keeps driving, over the object and all the way down, until the close: braked at 90
+after a timed open, the jaws drifted part shut on the way down and picks missed, so holding them
+open is worth the servo sitting in its open stop for the approach. It waits at least
+`grip_open_s` (1.5 s) of opening before going down. Close drives `grip_close` for `grip_close_s`
+(1.5 s) and keeps squeezing through the lift. Put down opens for `grip_open_s` and then brakes.
+**Measure `grip_open_s` once:** close the jaws fully (hold Close until
 they stop), then hold Open with a stopwatch running, and stop it when they reach the end of
 travel. Set *Gripper open* seconds (Camera → Setup → Pick settings) to that plus 0.2 s. Shorter,
-and a pick may come down with the jaws half open; much longer stalls the servo at every pick.
+and a put-down may not let go fully, or a quick pick start down before the jaws are open; much
+longer stalls the servo at every put-down and holds a pick back.
 
 ## Tool centre point
 
