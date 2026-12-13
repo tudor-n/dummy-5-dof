@@ -197,6 +197,10 @@ CALM_SIZE = 0.6                  # place reactions in quiet hours or Appy's focu
 SPOTS = {"desk": "desk", "workbench": "bench"}
 UNKNOWN = [("any", ("nod",))]         # a reaction we don't know nods, in every mode
 
+APPY_REACT_GAP_S = 60.0          # at most one Appy-directed reaction (dig comeback, praise, attitude) per this
+APPY_ABOUT_GAP_S = 60.0          # his tilt at being talked about has its own gap; it never blocks a comeback
+APPY_TEMPO = 0.7                 # done-then-shake: the asked gesture runs this much slower
+
 
 @dataclass
 class Behaviour:
@@ -209,6 +213,7 @@ class Behaviour:
     spot: str = ""               # face this saved spot first
     away: bool = False           # face away from spot
     report: dict = None          # what the server tells Appy about it
+    look_last: bool = False      # a "seq" with spot: play the names first, then turn to the spot (Appy's shake)
 
 
 @dataclass
@@ -237,6 +242,10 @@ class Life:
         self._chatty = False                 # the chatty test mode step() last saw
         self._place = None                   # the place Appy last reported
         self._pending = None                 # (body, t) of a place event waiting for the hand
+        self._appy_at = None                 # when he last reacted at Appy (digs, praise, attitude)
+        self._about_at = None                # when he last tilted at being talked about
+        self._quiet = (23, 8)                # the quiet hours the last ctx carried (for mood_brief)
+        self._tease_last = None              # the comeback names he last used
 
     def _bump(self):
         self._quiet_since = self.clock()
@@ -248,14 +257,15 @@ class Life:
         self._rest_told = True
 
     def _shaped(self, kind, names, ctx, why, size=1.0):
-        return Behaviour(kind, tuple(names), gestures.vary(names, self.rng),
+        known = all(n in gestures.GESTURES for n in names)   # turn_back, mock: the server jitters those itself
+        return Behaviour(kind, tuple(names), gestures.vary(names, self.rng) if known else None,
                          size * self.mood.size_mult(ctx.quiet), self.mood.tempo_mult(ctx.quiet), why)
 
     def presence(self, body):
         """Appy's {place, first_today, away_s, t}: keep an event when the place changed or he arrived."""
         place = body.get("place") or "unknown"
         arrived = bool(body.get("first_today")) or body.get("away_s") is not None
-        changed = place != self._place
+        changed = self._place not in (None, "unknown") and place != self._place   # the first one is a baseline
         self._place = place
         if arrived or changed:
             self._pending = (dict(body, place=place), self.clock())
@@ -302,9 +312,13 @@ class Life:
         self._last[reaction] = v[1]
         return v
 
-    def react(self, reaction, ctx):
-        self.mood.feed(FEEDS.get(reaction, "command"))
+    def react(self, reaction, ctx, intent="tudor_asked", feed=True):
+        self._quiet = ctx.quiet
+        if feed:
+            self.mood.feed(FEEDS.get(reaction, "command"))
         self._bump(); self._rest_told = False
+        if intent == "appy_own" and ctx.mode != "off" and not ctx.calm and self._appy_free():
+            return self._own_order(reaction, ctx)
         if ctx.mode == "off":
             if reaction == "trick":
                 name = self.rng.choice(OFF_TRICKS)
@@ -313,6 +327,65 @@ class Life:
             return Behaviour("gesture", (name,), None, 1.0, 1.0, reaction)
         when, names = self._pick(reaction)
         return self._shaped("gesture", names, ctx, reaction, 0.7 if when == "low" else 1.0)
+
+    # ------------------------------------------------------------------- Appy's intents (Part C)
+
+    def _appy_free(self):
+        return self._appy_at is None or self.clock() - self._appy_at >= APPY_REACT_GAP_S
+
+    def _at_appy(self, names, ctx, did, why, size=1.0, away=False):
+        b = self._shaped("seq", names, ctx, why, size)
+        b.spot, b.away, b.report = "appy", away, {"did": did, "why": why, "at": "appy"}
+        return b
+
+    def _own_order(self, reaction, ctx):
+        """Appy's own idea, done with attitude by the grudge: refused / done then shaken at / tilted at first."""
+        why, g = "you ordered him about", self.mood.grudge_now()
+        self._appy_at = self.clock()
+        if g >= 0.6:
+            n = self.rng.choice(("shake", "mock"))
+            return self._at_appy((n,), ctx, "refused and %s at you" % ("shook his head" if n == "shake" else "mocked you"), why)
+        when, names = self._pick(reaction)
+        size = 0.7 if when == "low" else 1.0
+        if g >= 0.3:
+            b = self._at_appy(names + ("shake",), ctx, "did it, then shook his head at you", why, size)
+            b.look_last, b.tempo = True, b.tempo * APPY_TEMPO
+            return b
+        return self._at_appy(("huh",) + names, ctx, "did it, with a tilt toward you first", why, size)
+
+    def appy(self, intent, ctx):
+        """Appy said something with no task: a dig, praise or a line about him. The mood always hears the first
+        two; he answers only when free (not off, not Appy's focus, not quiet hours, a minute since the last)."""
+        self._quiet = ctx.quiet
+        about = intent == "appy_about"
+        if not about:
+            self.mood.feed(intent)
+        if ctx.mode == "off" or ctx.calm or in_quiet(self.mood.wall().hour, ctx.quiet):
+            return None
+        now = self.clock()
+        if about:
+            if self._about_at is not None and now - self._about_at < APPY_ABOUT_GAP_S:
+                return None
+            self._about_at = now
+            self._bump()
+            return self._at_appy(("huh",), ctx, "tilted his head at you", "you were talking about him")
+        if intent not in ("appy_tease", "appy_praise") or not self._appy_free():
+            return None
+        self._appy_at = now
+        self._bump()
+        if intent == "appy_praise":
+            return self._at_appy(("perk",), ctx, "gave you a pleased little bounce", "you praised him")
+        g = self.mood.grudge_now()          # the higher it is, the more he turns his back or mocks
+        pool = {"turn_back": 1 + 2 * g, "shake": 2.0, "mock": 1 + 2 * g}
+        pool.pop(self._tease_last, None)
+        n = self.rng.choices(list(pool), list(pool.values()))[0]
+        self._tease_last = n
+        did = {"turn_back": "turned his back on you", "shake": "shook his head at you", "mock": "mocked you"}[n]
+        return self._at_appy((n,), ctx, did, "you teased him", away=n == "turn_back")
+
+    def mood_brief(self):
+        m = self.mood
+        return {"score": round(m.score_now(), 2), "energy": round(m.energy(self._quiet), 2), "grudge": round(m.grudge_now(), 2)}
 
     def touch(self):
         self.mood.feed("command")
@@ -331,6 +404,7 @@ class Life:
         return (r.choices(("breathe", "glance", "fidget"), weights=(5, 3, 2))[0],)
 
     def step(self, ctx):
+        self._quiet = ctx.quiet
         if ctx.mode != self._mode:
             if self._mode is not None: self._rest_told = False
             self._mode = ctx.mode
