@@ -184,17 +184,41 @@ def test_the_jaws_close_only_after_the_arm_has_stopped_for_pick_settle():
     _run(go, pick_settle=1.0)
 
 
-def test_the_gripper_opens_for_grip_open_s_and_no_longer():
+def test_the_gripper_keeps_driving_open_from_the_start_until_it_closes():
+    # A 360 servo braked at 90 doesn't hold the jaws open: they came down half shut and missed. The
+    # pick drives open from its start, all the way down, until the close.
+    lo, hi = heights()
+
     async def go(samples):
         assert sv.start_pick(210.0, 20.0, None); await _finish()
-        runs, n = [], 0
-        for _, g in samples:
-            if g == sv.V.s["grip_open"]: n += 1
-            elif n: runs.append(n); n = 0
-        assert len(runs) == 1, runs
-        secs = runs[0] * 0.02
-        assert 1.0 <= secs <= 1.35, secs          # grip_open_s 1.2, sampled every 20 ms
+        first = next(i for i, (_, g) in enumerate(samples) if g == sv.V.s["grip_open"])
+        close = next(i for i, (_, g) in enumerate(samples) if g == sv.V.s["grip_close"])
+        assert all(g == sv.V.s["grip_open"] for _, g in samples[first:close]), \
+            sorted({g for _, g in samples[first:close]})
+        assert min(p[2] for p, _ in samples[first:close]) < lo + 1.5     # open right down to the grasp
+        assert (close - first) * 0.02 >= 1.2 - 0.05                       # and for at least grip_open_s
     _run(go, grip_open_s=1.2)
+
+
+def test_the_descent_is_smooth_and_at_slider_speed():
+    # Waypoint by waypoint the loop eased into each one and sped up again: a pick from 130 mm up took
+    # 3.5 s down and lurched every 10 mm. It drives through them at the slider's speed, easing only
+    # into the last.
+    lo, hi = heights()
+
+    async def go(samples):
+        t = {}
+        async def watch():
+            while "bottom" not in t:
+                z = tool(S.cur)[2]; now = time.monotonic()
+                if z > hi - 1.0: t["hover"] = now                   # over the object at hover height
+                if "hover" in t and "top" not in t and z < hi - 2.0: t["top"] = now
+                if "top" in t and z < lo + 1.5: t["bottom"] = now
+                await asyncio.sleep(0.005)
+        w = asyncio.create_task(watch())
+        assert sv.start_pick(210.0, 20.0, None); await _finish(); await asyncio.wait_for(w, 5.0)
+        assert t["bottom"] - t["top"] < 1.5, t["bottom"] - t["top"]
+    _run(go, pick_retries=0)
 
 
 def test_pick_refuses_without_moving_where_it_cannot_go_straight_down():

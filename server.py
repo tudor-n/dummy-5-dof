@@ -325,6 +325,7 @@ class S:
     voice_task = None     # a spoken relax folding the arm to rest, or a gesture (gestures.py)
     limp = 0x3F           # channels with PWM cut, as the firmware has them: it boots limp, R sets it, a move wakes one
     gesture = None        # the running gesture's token: the control loop steps linearly at gesture_speed meanwhile
+    path = False          # run_path() between waypoints: the joints step linearly too, not easing into each one
     gesture_home = None   # the pose it started from and returns to
     gesture_speed = 120.0
     life_move = False     # the running gesture was his own idea (life.py), not a command
@@ -480,7 +481,8 @@ def aim(x, y, z, pitch=None):
 # pitch from hover to grasp (at 130 mm up the reachable pitches are 30-40 deg shallower than at the
 # table), and the control loop interpolates JOINTS, so a two-point move swung the jaws through an arc
 # up to 13 mm off the line, into the object. Waypoints every PICK_STEP_MM, each exact, keep the tool on
-# the line; the last PICK_SLOW_MM above the table go at PICK_SLOW_DPS.
+# the line. A pick drives through them at the slider's speed; a put-down goes the last PICK_SLOW_MM
+# above the table at PICK_SLOW_DPS.
 PICK_STEP_MM = 10.0
 PICK_SLOW_MM = 40.0
 PICK_SLOW_DPS = 25.0
@@ -521,20 +523,26 @@ async def arrive(tol=0.8, pause=0.3, timeout=None):
     log(f"arm did not settle within {timeout:.0f}s (speed too low?)", "warn")
     return False
 
-async def run_path(path, z_table):
-    """Drive through waypoints (vertical_path's, in the order given) without stopping between them,
-    at PICK_SLOW_DPS while within PICK_SLOW_MM of the table end. True once at the last."""
+async def run_path(path, z_table, slow_end=True):
+    """Drive through waypoints (vertical_path's, in the order given) without stopping between them:
+    linearly at the speed limit, easing only into the last, so the arm moves smoothly rather than
+    slowing into every waypoint. slow_end: at PICK_SLOW_DPS while within PICK_SLOW_MM of the table
+    end. True once at the last."""
     try:
         for i, (z, _, servo) in enumerate(path):
-            S.slow = PICK_SLOW_DPS if z - z_table <= PICK_SLOW_MM else 0.0
+            S.slow = PICK_SLOW_DPS if slow_end and z - z_table <= PICK_SLOW_MM else 0.0
             S.tgt[:4] = list(servo)
             last = i == len(path) - 1
+            S.path = not last
+            # moving on a little before a waypoint, so the arm never stops at one: at least the 2 deg
+            # that used to be, and at least what two ticks cover at speed (arrive() polls about every tick)
+            spd = min(S.speed, S.slow) if S.slow else S.speed
             # the last waypoint waits for the command to stop altogether (the loop eases in for ~0.35 s
             # after 0.8 deg, and snaps under 0.1), so a wait counted from here - pick_settle - starts with it still
-            if not await arrive(tol=0.1 if last else 2.0, pause=0.0): return False
+            if not await arrive(tol=0.1 if last else max(2.0, spd * 0.04), pause=0.0): return False
         return True
     finally:
-        S.slow = 0.0
+        S.slow = 0.0; S.path = False
 
 def path_log(who, path, down):
     a, b = (path[-1], path[0]) if down else (path[0], path[-1])
@@ -679,17 +687,16 @@ async def pick_seq(x, y, closing, name="", bring=False):
             if path is None:
                 log("PICK refused: the tool can't go straight down onto that spot from hover. Try moving the object "
                     "nearer the middle of the reach, or a lower hover or a different pick pitch.", "err"); return
-            # open for grip_open_s while it turns the jaws and goes over the object, then brake: open used
-            # to keep driving until the jaws closed, stalled in their open stop for the whole approach
-            drove = True; opener = asyncio.create_task(grip_for(s["grip_open"], float(s.get("grip_open_s", 1.5))))
-            try:
-                S.tgt[4] = roll; S.tgt[:4] = list(path[-1][2])
-                log(f"hover: over ({x:.1f}, {y:.1f}) at z {hover:.0f}, tool pitch {path[-1][1]:.0f}")
-                if not await arrive(): log("PICK stopped before it got over the object", "warn"); return
-                await opener                                  # fully open before going down
-            finally: opener.cancel()
+            # The 360 gripper has no open position to hold: braked at 90 the jaws drifted part shut on the way
+            # down and the picks missed. So open keeps driving, from here all the way down until the close.
+            drove = True; grip_now(s["grip_open"]); opened = time.time()
+            S.tgt[4] = roll; S.tgt[:4] = list(path[-1][2])
+            log(f"hover: over ({x:.1f}, {y:.1f}) at z {hover:.0f}, tool pitch {path[-1][1]:.0f}")
+            if not await arrive(): log("PICK stopped before it got over the object", "warn"); return
+            # fully open before going down: at least grip_open_s since the open began
+            await asyncio.sleep(max(0.0, float(s.get("grip_open_s", 1.5)) - (time.time() - opened)))
             log(path_log("descend", path, True))
-            if not await run_path(path[::-1], tz): log("PICK stopped on the way down", "warn"); return
+            if not await run_path(path[::-1], tz, slow_end=False): log("PICK stopped on the way down", "warn"); return
             # arrive() knows where the arm was told to be, not where it is: the servos lag the command,
             # so give them pick_settle to really get down before the jaws close
             await asyncio.sleep(max(0.0, float(s.get("pick_settle", 0.5))))
@@ -697,7 +704,7 @@ async def pick_seq(x, y, closing, name="", bring=False):
             grip_now(s["grip_close"]); log("closing gripper"); await asyncio.sleep(float(s.get("grip_close_s", 1.5)))
             S.held = {"x": x, "y": y, "name": name}
             log(path_log("lift", path, False))
-            if not await run_path(path, tz): log("PICK stopped on the way up", "warn"); return
+            if not await run_path(path, tz, slow_end=False): log("PICK stopped on the way up", "warn"); return
             S.tgt[5] = S.cur[5] = 90.0                 # braked while the camera looks: the gear train holds it
             verdict = await verify_grasp(x, y, name, time.time())
             if verdict != "missed":
@@ -1188,8 +1195,9 @@ async def control_loop():
                 joint_speed_limit = (spd * dt) * (abs(dist) / max_dist)
 
                 # Gripper (5) gets no decay smoothing - strictly bound by speed slider. Nor does a
-                # gesture: linear at its own speed, so its keyframes land on time.
-                if i == 5 or S.gesture:
+                # gesture: linear at its own speed, so its keyframes land on time. Nor a straight-line
+                # path between waypoints: eased into each one, it slowed and lurched every 10 mm.
+                if i == 5 or S.gesture or S.path:
                     step = clamp(dist, -joint_speed_limit, joint_speed_limit)
                 else:
                     step = clamp(dist * 6.0 * dt, -joint_speed_limit, joint_speed_limit)
