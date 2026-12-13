@@ -1425,6 +1425,7 @@ def test_a_tease_from_appy_gets_a_reaction_and_a_report():
         (e,) = _reports()
         assert e["at"] == "appy" and e["did"] == r["result"] and e["why"] == "you teased him", e
         assert e["mood"]["grudge"] > 0 and e["ok"] is True and e["interrupted"] is False, e
+        assert not e.get("refused"), e                                             # only a refusal says refused
         await asyncio.sleep(0.5)
         assert len(_reports()) == 1, _reports()                                    # once
     _hooked(go, life_mode="dozing", idle_every=600.0)
@@ -1441,6 +1442,39 @@ def test_a_tease_with_a_gate_closed_moves_nothing_and_queues_nothing():
         ht.hand = False; await asyncio.sleep(0.3); S.hand_at = time.time() - sv.HAND_CLEAR_S - 0.1
         await asyncio.sleep(1.0)
         assert sv.life_gates(time.time()) == "" and _idle() and S.cur == START and not _reports(), (S.life_why, S.cur)
+    _hooked(go, life_mode="dozing", idle_every=600.0)
+
+
+def test_appys_words_in_dry_run_move_nothing_and_answer_not_ok():
+    """Dry run is Tudor testing Appy's link with the arm not acting: a tease or praise still reaches the mood, but
+    nothing moves, no report goes out, and /appy/say answers ok: false, as it does for an order in dry run."""
+    async def go():
+        _appy_on(); clk = _Clock(); _alive(clk); S.speed = 120.0; _spot("appy", 50.0)
+        for intent, text in (("appy_tease", "he's such a golden retriever"), ("appy_praise", "he did well")):
+            clk.t += 61.0                                                          # (a minute apart: each would answer)
+            r = await _appy(sv.appy_say, {"text": text, "intent": intent})
+            assert not r["ok"] and r["result"] == "not done: DUMMY's voice is in dry run (his voice settings)", r
+        assert abs(sv.LIFE.mood.grudge_now() - 0.05) < 5e-3, sv.LIFE.mood.grudge_now()   # +0.2 then -0.15: heard
+        await asyncio.sleep(0.5)
+        assert _idle() and S.cur == START and not _reports(), (S.voice_task, S.cur, _reports())
+        r = await _appy(sv.appy_say, {"text": "Dummy, wave", "intent": "appy_own"})
+        assert not r["ok"] and "dry run" in r["result"] and _idle(), r            # an order: as before
+    _hooked(go, life_mode="dozing", idle_every=600.0, dry_run=True)
+
+
+def test_an_intent_appy_doesnt_know_is_talk_never_an_order():
+    """Fail-closed: a misspelt or newer intent is neither Tudor's order nor Appy's, so nothing it says is acted on
+    (no hand gate would have applied to it as Tudor's), and life doesn't answer it either."""
+    async def go():
+        _appy_on(); clk = _Clock(); ht = _alive(clk); S.speed = 120.0; _spot("appy", 50.0)
+        ht.hand = True; await asyncio.sleep(0.3)
+        r = await _appy(sv.appy_say, {"text": "Dummy, wave", "intent": "appy_owm"})
+        assert r["cmd"] == "hello" and not r["ok"] and "not an order" in r["result"], r
+        r = await _appy(sv.appy_say, {"text": "Dummy could pick up the pliers", "intent": "appy_abuot"})
+        assert r["cmd"] == "pick" and not r["ok"] and "not an order" in r["result"], r
+        await asyncio.sleep(0.3)
+        assert _idle() and S.cur == START and S.pick_task is None and not _reports(), (S.voice_task, S.cur)
+        assert sv.LIFE.mood.grudge_now() == 0.0
     _hooked(go, life_mode="dozing", idle_every=600.0)
 
 
@@ -1483,7 +1517,7 @@ def test_appy_own_wave_with_a_high_grudge_is_refused_with_a_shake_and_reported()
         assert max(abs(a - b) for a, b in zip(plans[0][1][:5], appy)) < 1.0, (plans[0][1], appy)   # at Appy
         (rep,) = _reports()
         assert rep["did"] == "refused and shook his head at you" and rep["why"] == "you ordered him about", rep
-        assert rep["at"] == "appy" and rep["ok"] is True and rep["interrupted"] is False, rep
+        assert rep["at"] == "appy" and rep["ok"] is True and rep["interrupted"] is False and rep["refused"] is True, rep
         assert rep["mood"]["grudge"] >= 0.6, rep
     _hooked(go, life_mode="dozing", idle_every=600.0)
 

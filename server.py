@@ -2180,7 +2180,8 @@ def life_report(b, ok):
     if not r: return
     did = r.get("did", "") if ok else f"{r.get('did', '')}, but was stopped partway"
     APPY.push("report", did=did, why=r.get("why", ""), at=r.get("at", "appy"),
-              mood=LIFE.mood_brief() if LIFE is not None else None, ok=bool(ok), interrupted=not ok)
+              mood=LIFE.mood_brief() if LIFE is not None else None, ok=bool(ok), interrupted=not ok,
+              **({"refused": True} if r.get("refused") else {}))
 
 async def life_seq(b):
     """life_seq_steps(b), and then its report for Appy (R3: here, once, however it ends: a cancel in the rise or
@@ -2339,7 +2340,10 @@ async def life_appy_said(text, intent, m):
     answer; it moves only as a move of his own, through life_gates(): with a gate closed it is dropped, not queued."""
     if LIFE is None or intent not in APPY_TALK_INTENTS: return None
     why = life_gates(time.time())
-    b = LIFE.appy(intent, life_ctx(why)); life_save()
+    b = LIFE.appy(intent, life_ctx(why)); life_save()       # the mood hears it, dry run or not
+    if HEAR is not None and HEAR.s["dry_run"]:               # Tudor testing the link: nothing moves, as for orders
+        log(f'Appy ({intent}): "{text}" -> not done: dry run')
+        return "not done: DUMMY's voice is in dry run (his voice settings)", False
     if b is not None and not why:
         life_start(b)
         r = b.report["did"] if b.report else b.why
@@ -2732,9 +2736,10 @@ async def appy_say(req):
     m = HEAR.matcher.match(text, need_wake=need_wake)
     base = {"kind": m["kind"], "cmd": m.get("cmd"), "id": None, "pending": False}
     if m["kind"] == "command" and m.get("cmd") != "stop" and (
-            intent in APPY_TALK_INTENTS or (intent == "appy_own" and m.get("cmd") not in APPY_OWN_CMDS)):
+            intent != "tudor_asked" and (intent != "appy_own" or m.get("cmd") not in APPY_OWN_CMDS)):
         # a dig or a compliment is talk, never an order ("he could pick up the pliers if he weren't
-        # such a puppy"); Appy's own orders are gestures only, never a pick, a carry or a move
+        # such a puppy"); Appy's own orders are gestures only, never a pick, a carry or a move. Fail-closed:
+        # an intent it doesn't know (a typo, a newer Appy) is talk too, never Tudor's order
         m = {**m, "kind": "unknown", "cmd": None, "refused_cmd": m.get("cmd")}
     if m["kind"] != "command" and intent != "tudor_asked" and APPY_ON_UNMATCHED is not None:
         # not a command, but Appy meant something by it (a tease, praise): DUMMY's personality answers

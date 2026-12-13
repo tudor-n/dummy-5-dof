@@ -503,6 +503,17 @@ def test_a_line_about_him_is_talk_never_an_order():
     _run(go, live=True, limp=0)
 
 
+def test_an_unknown_intent_is_talk_never_an_order():
+    """Fail-closed: an intent outside tudor_asked, appy_own and Appy's talk (a typo, a newer Appy) is talk."""
+    async def go(c):
+        r = await _post(c, "/appy/say", {"text": "Dummy, wave", "intent": "appy_owm"})
+        assert r["cmd"] == "hello" and not r["ok"] and "not an order" in r["result"], r
+        r = await _post(c, "/appy/say", {"text": "Dummy could pick up the pliers", "intent": "appy_abuot"})
+        assert r["cmd"] == "pick" and not r["ok"] and "not an order" in r["result"], r
+        assert S.tgt == START and S.voice_task is None and S.pick_task is None
+    _run(go, live=True, limp=0)
+
+
 def test_only_this_computer():
     assert sv._appy_local(type("R", (), {"remote": "127.0.0.1"})())
     assert not sv._appy_local(type("R", (), {"remote": "192.168.0.40"})())
