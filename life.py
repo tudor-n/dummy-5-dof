@@ -94,8 +94,8 @@ class Mood:
             self.grudge = _clamp(self.grudge + amount, 0.0, 1.0)
         self.events.append({"t": now, "what": kind, "effect": which + ("+" if amount > 0 else "-")})
 
-    def energy(self, quiet):
-        """0..1 from the hour: 0.2 in quiet hours; 0.5 at their end, 0.9 at 11:00, 0.7 at 15:00,
+    def energy(self, quiet, out=False):
+        """With out (Tudor is out), at most 0.3. 0..1 from the hour: 0.2 in quiet hours; 0.5 at their end, 0.9 at 11:00, 0.7 at 15:00,
         0.5 again by their start; a little extra just after an interaction."""
         w = self.wall()
         h = w.hour + w.minute / 60.0
@@ -114,7 +114,8 @@ class Mood:
                     break
         if self.clock() - self.last_touch < RECENT_S:
             base += 0.1
-        return _clamp(base, 0.0, 1.0)
+        base = _clamp(base, 0.0, 1.0)
+        return min(base, 0.3) if out else base
 
     def attention(self):
         """0..1: how long since anyone touched him, over ATTENTION_FULL_S."""
@@ -190,17 +191,32 @@ OFF_GESTURE = {"yes": "nod", "no": "shake", "praise": "dance", "dance": "dance",
                "thanks": "bow", "scold": "sad", "huh": "huh", "wake": "nod"}
 OFF_TRICKS = ("nod", "shake", "wave", "bow", "dance")
 HIGH, LOW = 0.3, -0.3
+PLACE_WAIT_S = 10.0              # a place reaction waits this long for the hand to be free, then is dropped...
+HAND_HOLD_S = 3.5                # ...plus this: the server's hand gate stays shut 3 s after the hand has gone
+                                 # (server.HAND_CLEAR_S), so a hand leaving at 9 s still lets him greet
+LONG_AWAY_S = 1800.0             # back after this long away: wave and bounce toward where he is now
+CALM_SIZE = 0.6                  # place reactions in quiet hours or Appy's focus are this much smaller
+SPOTS = {"desk": "desk", "workbench": "bench"}
 UNKNOWN = [("any", ("nod",))]         # a reaction we don't know nods, in every mode
+
+APPY_REACT_GAP_S = 60.0          # at most one Appy-directed reaction (dig comeback, praise, attitude) per this
+APPY_ABOUT_GAP_S = 60.0          # his tilt at being talked about has its own gap; it never blocks a comeback
+APPY_TEMPO = 0.7                 # done-then-shake: the asked gesture runs this much slower
 
 
 @dataclass
 class Behaviour:
-    kind: str                    # "gesture", "rise" or "settle"
+    kind: str                    # "gesture", "rise", "settle", "back" (to the perch) or "seq" (rise if down, look at spot, then names)
     names: tuple = ()            # the gestures, for gestures.vary
     frames: list = None          # jittered keyframes (None: play the plain gesture)
     size: float = 1.0            # x the gesture_size setting
     tempo: float = 1.0           # x the gesture speed
     why: str = ""                # for the log and the page
+    spot: str = ""               # face this saved spot first
+    away: bool = False           # face away from spot
+    report: dict = None          # what the server tells Appy about it
+    look_last: bool = False      # a "seq" with spot: play the names first, then turn to the spot (Appy's shake)
+    reported: bool = False       # the server has sent its report (once, however it ends)
 
 
 @dataclass
@@ -213,6 +229,13 @@ class Ctx:
     idle_every: float = 120.0
     placed: bool = False         # a person put the arm where it is (manual or spoken move): Dozing won't settle it
     chatty: bool = False         # the chatty test mode (voice.json "chatty"): idle moves every CHATTY_IDLE_S
+    place: str = "unknown"       # where Tudor is: fresh from Appy or "unknown" (the server decides)
+    hand: bool = False           # the closed gate is a hand in view: the one a place greeting waits out
+
+
+def _placed_off_perch(ctx):
+    """A person put him somewhere other than the perch or rest: nothing of Appy's or of a place moves him from there."""
+    return ctx.placed and ctx.pose == "other"
 
 
 class Life:
@@ -226,6 +249,12 @@ class Life:
         self._rest_told = False              # told to rest: Awake stays down until touched, spoken to or the mode changes
         self._mode = None                    # the mode step() last saw
         self._chatty = False                 # the chatty test mode step() last saw
+        self._place = None                   # the place Appy last reported
+        self._pending = None                 # (body, t) of a place event waiting for the hand
+        self._appy_at = None                 # when he last reacted at Appy (digs, praise, attitude)
+        self._about_at = None                # when he last tilted at being talked about
+        self._quiet = (23, 8)                # the quiet hours the last ctx carried (for mood_brief)
+        self._tease_last = None              # the comeback names he last used
 
     def _bump(self):
         self._quiet_since = self.clock()
@@ -236,9 +265,55 @@ class Life:
         reaction or mode change. Called after the command's own touch()."""
         self._rest_told = True
 
+    def resting(self, pose):
+        """Told to rest and down at rest: Tudor's rest wins, so nothing of Appy's or of a place gets him up (only
+        Tudor's next touch, word or a mode change). The cost: fewer reactions while he rests."""
+        return self._rest_told and pose == "rest"
+
     def _shaped(self, kind, names, ctx, why, size=1.0):
-        return Behaviour(kind, tuple(names), gestures.vary(names, self.rng),
+        known = all(n in gestures.GESTURES for n in names)   # turn_back, mock: the server jitters those itself
+        return Behaviour(kind, tuple(names), gestures.vary(names, self.rng) if known else None,
                          size * self.mood.size_mult(ctx.quiet), self.mood.tempo_mult(ctx.quiet), why)
+
+    def presence(self, body):
+        """Appy's {place, first_today, away_s, t}: keep an event when the place changed or he arrived."""
+        place = body.get("place") or "unknown"
+        arrived = bool(body.get("first_today")) or body.get("away_s") is not None
+        changed = self._place not in (None, "unknown") and place != self._place   # the first one is a baseline
+        self._place = place
+        if arrived or changed:
+            self._pending = (dict(body, place=place), self.clock())
+
+    def drop_place(self):
+        """Forget a place event still waiting (dry run: nothing Appy causes moves him). Where Tudor is stays known."""
+        self._pending = None
+
+    def _place_behaviour(self, ev, ctx):
+        place, m = ev["place"], self.mood
+        score, today = m.score_now(), m.wall().strftime("%Y-%m-%d")
+        away = ev.get("away_s")
+        spot, names, size = None, (), 1.0
+        if bool(ev.get("first_today")) or (away is not None and m.greeted != today):
+            m.greeted = today
+            spot, names, size = "door", ("wave", "perk") + (("nod",) if score > HIGH else ()), 1.15
+        elif away is not None and away >= LONG_AWAY_S:
+            spot, names = SPOTS.get(place, "door"), ("wave", "perk")
+        elif place == "desk":
+            spot, names, size = "desk", ("wave",), 0.7
+        elif place == "workbench":
+            spot, size = "bench", 1.0
+            names = () if ctx.calm else ("dance",) if m.energy(ctx.quiet) > 0.6 else ("perk",)
+        elif place == "corner" and ctx.pose != "rest":
+            spot, names, size = "", ("glance",), 0.8
+        elif place == "out" and ctx.pose != "rest" and score > 0:
+            spot, names, size = "", ("sad",), 0.5
+        else:
+            return None
+        if in_quiet(m.wall().hour, ctx.quiet) or ctx.calm:
+            size *= CALM_SIZE
+        b = self._shaped("seq", names, ctx, "place: " + place, size)
+        b.spot = spot
+        return b
 
     def _pick(self, reaction):
         """A variant (when, names): mood-specific ones replace the plain ones; never the same twice
@@ -255,9 +330,13 @@ class Life:
         self._last[reaction] = v[1]
         return v
 
-    def react(self, reaction, ctx):
-        self.mood.feed(FEEDS.get(reaction, "command"))
+    def react(self, reaction, ctx, intent="tudor_asked", feed=True):
+        self._quiet = ctx.quiet
+        if feed:                             # Appy's own order is attention, never Tudor's praise, hello or thanks
+            self.mood.feed("command" if intent == "appy_own" else FEEDS.get(reaction, "command"))
         self._bump(); self._rest_told = False
+        if intent == "appy_own" and not self._appy_calm(ctx) and self._appy_free():
+            return self._own_order(reaction, ctx)
         if ctx.mode == "off":
             if reaction == "trick":
                 name = self.rng.choice(OFF_TRICKS)
@@ -266,6 +345,71 @@ class Life:
             return Behaviour("gesture", (name,), None, 1.0, 1.0, reaction)
         when, names = self._pick(reaction)
         return self._shaped("gesture", names, ctx, reaction, 0.7 if when == "low" else 1.0)
+
+    # ------------------------------------------------------------------- Appy's intents (Part C)
+
+    def _appy_calm(self, ctx):
+        """No comebacks or attitude: he is off, Appy is in focus, or it is quiet hours."""
+        return ctx.mode == "off" or ctx.calm or in_quiet(self.mood.wall().hour, ctx.quiet)
+
+    def _appy_free(self):
+        return self._appy_at is None or self.clock() - self._appy_at >= APPY_REACT_GAP_S
+
+    def _at_appy(self, names, ctx, did, why, size=1.0, away=False):
+        b = self._shaped("seq", names, ctx, why, size)
+        b.spot, b.away, b.report = "appy", away, {"did": did, "why": why, "at": "appy"}
+        return b
+
+    def _own_order(self, reaction, ctx):
+        """Appy's own idea, done with attitude by the grudge: refused / done then shaken at / tilted at first."""
+        why, g = "you ordered him about", self.mood.grudge_now()
+        self._appy_at = self.clock()
+        if g >= 0.6:
+            n = self.rng.choice(("shake", "mock"))
+            b = self._at_appy((n,), ctx, "refused and shook his head at you" if n == "shake" else "refused and mocked you", why)
+            b.report["refused"] = True       # Appy's order not done: the server ends its job not ok
+            return b
+        when, names = self._pick(reaction)
+        size = 0.7 if when == "low" else 1.0
+        if g >= 0.3:
+            b = self._at_appy(names + ("shake",), ctx, "did it, then shook his head at you", why, size)
+            b.look_last, b.tempo = True, b.tempo * APPY_TEMPO
+            return b
+        return self._at_appy(("huh",) + names, ctx, "did it, with a tilt toward you first", why, size)
+
+    def appy(self, intent, ctx):
+        """Appy said something with no task: a dig, praise or a line about him. The mood always hears the first
+        two; he answers only when free (not off, not Appy's focus, not quiet hours, a minute since the last)."""
+        self._quiet = ctx.quiet
+        about = intent == "appy_about"
+        if not about:
+            self.mood.feed(intent)
+        if self._appy_calm(ctx) or _placed_off_perch(ctx) or self.resting(ctx.pose):    # placed by hand or told to
+            return None                                         # rest: the mood hears it, he stays put
+        now = self.clock()
+        if about:
+            if self._about_at is not None and now - self._about_at < APPY_ABOUT_GAP_S:
+                return None
+            self._about_at = now
+            self._bump()
+            return self._at_appy(("huh",), ctx, "tilted his head at you", "you were talking about him")
+        if intent not in ("appy_tease", "appy_praise") or not self._appy_free():
+            return None
+        self._appy_at = now
+        self._bump()
+        if intent == "appy_praise":
+            return self._at_appy(("perk",), ctx, "gave you a pleased little bounce", "you praised him")
+        g = self.mood.grudge_now()          # the higher it is, the more he turns his back or mocks
+        pool = {"turn_back": 1 + 2 * g, "shake": 2.0, "mock": 1 + 2 * g}
+        pool.pop(self._tease_last, None)
+        n = self.rng.choices(list(pool), list(pool.values()))[0]
+        self._tease_last = n
+        did = {"turn_back": "turned his back on you", "shake": "shook his head at you", "mock": "mocked you"}[n]
+        return self._at_appy((n,), ctx, did, "you teased him", away=n == "turn_back")
+
+    def mood_brief(self):
+        m = self.mood
+        return {"score": round(m.score_now(), 2), "energy": round(m.energy(self._quiet), 2), "grudge": round(m.grudge_now(), 2)}
 
     def touch(self):
         self.mood.feed("command")
@@ -276,7 +420,7 @@ class Life:
         return ctx.idle_every * self.rng.uniform(0.5, 1.5)
 
     def _idle_names(self, ctx):
-        att, en, r = self.mood.attention(), self.mood.energy(ctx.quiet), self.rng
+        att, en, r = self.mood.attention(), self.mood.energy(ctx.quiet, ctx.place == "out"), self.rng
         if att > 0.7 and en > 0.6:
             return (r.choice(("glance", "wave")),)
         if att > 0.7 and en <= 0.4:
@@ -284,14 +428,28 @@ class Life:
         return (r.choices(("breathe", "glance", "fidget"), weights=(5, 3, 2))[0],)
 
     def step(self, ctx):
+        self._quiet = ctx.quiet
         if ctx.mode != self._mode:
             if self._mode is not None: self._rest_told = False
             self._mode = ctx.mode
         if ctx.chatty != self._chatty:       # switched: the next idle move is drawn again at the new pace
             self._chatty = ctx.chatty; self._next_idle = None
-        if ctx.mode == "off" or ctx.pose == "limp":
+        if ctx.mode == "off":
+            self._pending = None
             return None
         now = self.clock()
+        if self._pending and (now - self._pending[1] > PLACE_WAIT_S + HAND_HOLD_S or not (ctx.can_move or ctx.hand)
+                              or _placed_off_perch(ctx) or self.resting(ctx.pose)):
+            self._pending = None             # only a hand is waited out (PLACE_WAIT_S); any other closed gate (a limp
+                                             # arm too), a pose a person placed, or told to rest, drops it
+        if ctx.pose == "limp":
+            return None
+        if self._pending and ctx.can_move:
+            ev, self._pending = self._pending[0], None
+            b = self._place_behaviour(ev, ctx)
+            if b:
+                self._bump()
+                return b
         if not ctx.can_move:                 # a move that comes due now is dropped, never queued
             if self._next_idle is not None and now >= self._next_idle:
                 self._next_idle = now + self._idle_gap(ctx)
@@ -300,12 +458,18 @@ class Life:
             if ctx.mode == "awake" and not self._rest_told:
                 self._bump()
                 return self._shaped("rise", (), ctx, "awake")
-            return None                      # dozing at rest: nothing (Part B adds place events)
+            return None                      # dozing at rest: nothing
         # Dozing settles from the perch, or from a pose he got to himself; never from one a person placed
         if ctx.mode == "dozing" and (ctx.pose == "perch" or not ctx.placed) and now - self._quiet_since >= SETTLE_AFTER_S:
             self._bump()
             return self._shaped("settle", ("yawn",), ctx, "nobody around for %d min" % round(SETTLE_AFTER_S / 60))
-        if in_quiet(self.mood.wall().hour, ctx.quiet) or ctx.calm:
+        if ctx.mode == "dozing" and ctx.place == "out" and ctx.pose == "perch":
+            self._bump()                     # Tudor went out: settle at once
+            return self._shaped("settle", ("yawn",), ctx, "Tudor is out")
+        # left facing a spot (a seq stays there "until the next behaviour"): the next move is the way back. That
+        # isn't seeking attention, so it comes in Appy's focus and in quiet hours too (Awake has no settle)
+        away = ctx.pose == "other" and not ctx.placed
+        if (in_quiet(self.mood.wall().hour, ctx.quiet) or ctx.calm) and not away:
             self._next_idle = None
             return None
         if self._next_idle is None:
@@ -313,6 +477,8 @@ class Life:
         if now < self._next_idle:
             return None
         self._next_idle = now + self._idle_gap(ctx)
+        if away:
+            return Behaviour("back", why="back to the perch")
         return self._shaped("gesture", self._idle_names(ctx), ctx, "idle", 0.8)
 
     def snapshot(self, ctx):
