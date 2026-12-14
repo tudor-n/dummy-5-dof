@@ -2032,6 +2032,18 @@ GESTURE_FOR = {"yes": "nod", "no": "shake", "praise": "dance", "dance": "dance",
                "thanks": "bow", "scold": "sad"}                                                       # ("trick": any of them)
 REACTION_SOUND = {"yes": "ok", "no": "nope", "praise": "happy", "dance": "happy", "hello": "hello", "thanks": "bow",
                   "scold": "sad", "trick": "happy"}
+# A move of his own (life: idle moves, place greetings, his answers to Appy) makes its gesture's sound as it starts
+# (life_sound). What he is told already beeps where it is heard (voice_event, appy_say), so only by_life ones do.
+LIFE_SOUND = {"wave": "hello", "nod": "ok", "shake": "nope", "dance": "happy", "perk": "perk", "bow": "bow", "sad": "sad",
+              "huh": "huh", "mock": "mock", "turn_back": "hmph", "yawn": "yawn", "wake": "perk",
+              "glance": "glance", "fidget": "fidget", "breathe": "breathe"}
+
+def life_sound(name):
+    """His gesture's sound, pitched and paced by his mood (as the spoken reactions' are). Off with the sounds setting."""
+    snd = LIFE_SOUND.get(name)
+    if not snd or HEAR is None: return
+    if LIFE is None: HEAR.sound(snd); return
+    q = life_quiet(); HEAR.sound(snd, LIFE.mood.pitch(q), LIFE.mood.tempo_mult(q))
 
 # ---- life: the mood behind the reactions (life.py) ----
 def life_mode():
@@ -2514,6 +2526,7 @@ async def voice_gesture(name, spoken=False, size=1.0, tempo=1.0, frames=None, by
         S.limp &= ~wake
         ser_write(f"R {S.limp}\n".encode())
     S.voice_task = asyncio.create_task(run_gesture(steps, home, by_life))
+    if by_life: life_sound(name)        # his own: nothing else beeps for it
     S.gesture_last = gestures.DONE[name] + ("" if scale >= size - 1e-6 else f" (at {round(100 * scale / size)}%: {why or 'tight here'})")
     return S.gesture_last, True
 

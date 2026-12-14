@@ -48,6 +48,35 @@ def test_good_boy_lifts_the_score_and_dances_a_varied_dance():
         finally: sv.LIFE_PATH = saved
 
 
+def test_his_own_moves_make_their_sound_and_what_he_is_told_beeps_once():
+    """14 Dec: no sound when he waved, reacted to Appy or moved on his own; only commands said to him beeped. A move
+    of his own (by_life) now plays its gesture's sound, pitched by his mood; a told one (spoken, Appy's order, a Try
+    button) doesn't here, because voice_event / appy_say already beep for it."""
+    import hearing
+    for g in sv.gestures.GESTURES:
+        assert g in sv.LIFE_SOUND, f"{g}: no sound chosen (None for a silent one)"
+        assert sv.LIFE_SOUND[g] is None or sv.LIFE_SOUND[g] in hearing.SOUNDS, (g, sv.LIFE_SOUND[g])
+    async def go():
+        sv.LIFE = _life()
+        for _ in range(4): sv.LIFE.mood.feed("praise")
+        n = len(sv.HEAR.sounds)
+        r, ok = await sv.voice_gesture("wave", by_life=True); assert ok, r
+        assert len(sv.HEAR.sounds) == n + 1 and sv.HEAR.sounds[-1][0] == "hello" and sv.HEAR.sounds[-1][1] > 1.0, sv.HEAR.sounds
+        await _done()
+        r, ok = await sv.voice_gesture("nod", spoken=True); assert ok, r
+        await _done()
+        r, ok = await sv.voice_gesture("shake"); assert ok, r                    # a Try button
+        await _done()
+        assert len(sv.HEAR.sounds) == n + 1, sv.HEAR.sounds
+        r, ok = await sv.voice_gesture("glance", by_life=True); assert ok, r
+        assert sv.HEAR.sounds[-1][0] == "glance", sv.HEAR.sounds
+        await _done()
+    with tempfile.TemporaryDirectory() as d:
+        saved = sv.LIFE_PATH; sv.LIFE_PATH = pathlib.Path(d) / "life_state.json"
+        try: _run(go)
+        finally: sv.LIFE_PATH = saved
+
+
 def test_mode_off_keeps_todays_exact_dance():
     seen, real = [], sv.gestures.plan
     def spy(name, *a, **k): seen.append((name, k.get("frames"), k.get("size"))); return real(name, *a, **k)
