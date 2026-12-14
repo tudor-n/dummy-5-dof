@@ -40,8 +40,14 @@ A job that a STOP or Live going off cut short is reported `ok: false` ("stopped 
 "Live went off before it finished"), even a step that "settled" where it stood. In dry run (voice
 settings) `/appy/say` answers `ok: false`: nothing was done.
 
-Events: `done {id, cmd, ok, result, held}`, `live {on}`, `heard {text, heard_id, source}`, `stopped {by}`,
-and `report`:
+Events: `done {id, cmd, ok, result, held}`, `live {on, why?}`, `heard {text, heard_id, source}`, `stopped {by}`,
+and `report`.
+
+`live {on: false, why: "link_lost"}`: the arm's link was lost (WiFi or the cable) and took Live down with it. The
+server reconnects by itself but never turns Live back on, so Appy may tell Tudor. Every other off (the page's
+LIVE switch, STOP, going to sleep) has no `why`. Read it as "absent unless link_lost": more values may come.
+
+Report:
 
 `report {did, why, at, mood, ok, interrupted, refused?}` is what DUMMY did at Appy: his answer to a tease, praise
 or mention (`appy_tease`, `appy_praise`, `appy_about`), and an `appy_own` order answered with attitude (a tilt

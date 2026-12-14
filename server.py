@@ -311,6 +311,7 @@ class S:
     live = False; speed = 60.0
     tool = {}; reach = False; limited = False
     clients = set(); port = None; link_err = None   # link_err: why the last reconnect failed
+    live_off_why = None   # why Live last went off, for Appy's "live" event ("link_lost"), until appy_live_tick reads it
     hung_up = None        # (ser, why) from the reader thread: that link was found dead (check_link)
     last_write = 0.0      # when the link was last written to (link_heartbeat)
     engaged = False; unlock = False; creep = None
@@ -1180,6 +1181,7 @@ def link_lost(why):
     log(f"Arm link lost ({why}). Live is OFF; reconnecting.", "warn")
     try: S.ser.close()
     except Exception: pass
+    if S.live: S.live_off_why = "link_lost"     # Appy's "live" off event says so (appy_live_tick)
     S.ser = None; S.live = False
     follow_off("serial link lost")
     voice_cancel()      # a gesture or relax fold must not carry on, and move, once Live is back (his own move is held)
@@ -2733,8 +2735,9 @@ def appy_live_tick():
     """Live switching (by hand, by Appy's wake, or a lost link) is news for Appy: it may drive only while on."""
     if APPY.live_was is not None and S.live != APPY.live_was:
         if not S.live: APPY.interrupted("Live went off before it finished")
-        APPY.push("live", on=S.live)
-    APPY.live_was = S.live
+        why = {"why": S.live_off_why} if not S.live and S.live_off_why else {}
+        APPY.push("live", on=S.live, **why)    # why="link_lost": the arm's link took it down (never turned back on)
+    APPY.live_was = S.live; S.live_off_why = None
 
 def appy_state():
     # His own moves (life) are neither busy nor moving for Appy: anything Appy asks cuts them short at
