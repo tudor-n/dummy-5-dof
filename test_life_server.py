@@ -1889,6 +1889,31 @@ def test_a_seq_stops_between_steps_once_the_last_page_has_gone():
         _run(go, life_mode="dozing", idle_every=600.0)
 
 
+def test_debug_no_limits_reaches_a_seqs_check_between_steps():
+    """14 Dec e2e: No limits on, Live switched by hand (the hush), then Appy's dig: the gates let the answer start, but
+    the seq's own check between steps still stopped it ("you touched the controls"). That check follows the debug
+    switches too: No limits drops its hush, no hand check drops its hand; with them off both stop it as before."""
+    for timing, hands, stop in ((False, False, "you touched the controls"), (True, False, "a hand came close"), (True, True, "")):
+        plans = []
+        async def go(timing=timing, hands=hands, stop=stop):
+            clk = _Clock(); _alive(clk); S.speed = 120.0
+            real_hands = sv.life_hands; sv.life_hands = lambda mode: None
+            undo = _planned(plans)
+            try:
+                b = life.Behaviour("seq", ("nod", "shake"), why="test")
+                sv.life_start(b); task = S.life_task
+                assert await _wait(lambda: S.gesture is not None, 5), "no nod"
+                S.debug_timing, S.debug_hands = timing, hands
+                S.manual_at = time.time()                                       # the hush, as a page touch leaves it
+                if timing: S.hand_at = time.time()                              # and a hand seen just now
+                assert await _wait(task.done, 15), "never ended"
+            finally: sv.life_hands = real_hands; undo(); S.debug_timing = S.debug_hands = False
+            out = task.result()
+            if stop: assert not out.ok and stop in out.text and [n for n, _, _ in plans] == ["nod"], (out, plans)
+            else: assert out.ok and [n for n, _, _ in plans] == ["nod", "shake"], (out, plans)
+        _run(go, life_mode="dozing", idle_every=600.0)
+
+
 def test_appy_watch_reports_a_task_that_raised_as_not_ok():
     async def go():
         _appy_on()

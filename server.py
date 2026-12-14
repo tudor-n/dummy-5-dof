@@ -2261,8 +2261,8 @@ async def life_seq_steps(b):
         if not S.clients: return "no page is open"
         if not mine: return ""
         now = time.time()
-        if now - S.hand_at < HAND_CLEAR_S: S.life_resume = True; return "a hand came close"
-        return "you touched the controls" if now - S.manual_at < LIFE_HUSH_S else ""
+        if now - S.hand_at < HAND_CLEAR_S and not S.debug_hands: S.life_resume = True; return "a hand came close"
+        return "you touched the controls" if now - S.manual_at < LIFE_HUSH_S and not S.debug_timing else ""   # (as life_near)
     why = gesture_check()
     if why: return Outcome(f"didn't move: {why}", False)
     if life_pose() == "rest" or low_over_rest():
