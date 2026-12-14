@@ -161,7 +161,7 @@ class _Hear:
 
 def _run(scenario, page=True, live=False, limp=0x3F, **hear):
     keep = ("ser", "live", "speed", "clients", "follow", "cur", "tgt", "limp", "pick_task", "voice_task", "gesture",
-            "gesture_home", "held", "voice_ask", "engaged")
+            "gesture_home", "held", "voice_ask", "engaged", "port")
     saved = {k: copy.copy(getattr(S, k)) for k in keep}; saved_g = (sv.HEAR, sv.V, sv.APPY)
 
     async def main():
@@ -271,6 +271,68 @@ def test_wake_turns_live_on_goes_home_and_stretches():
         assert "R 0" in S.ser.sent
         kinds = [x["kind"] for x in (await _get(c, "/appy/events?since=0&wait=0"))["events"]]
         assert "live" in kinds
+    _run(go)
+
+
+class _Dead:
+    """The arm's link once its power is cut: every write fails."""
+    def write(self, b): raise TimeoutError(110, "Connection timed out")
+    def close(self): pass
+
+
+def test_wake_refused_while_the_arm_link_is_lost():
+    """13 Dec: the arm's power was cut with the app open. Appy's wake turned Live ON with no link, "settled"
+    at the perch, stretched against nothing and said awake; life then moved a dead arm. With a real port
+    and no link, wake is refused before Live goes on, and so is Live from the page."""
+    async def go(c):
+        S.port, S.ser, S.limp = "/dev/ttyACM0", None, 0
+        seq = (await _get(c, "/appy/state"))["seq"]
+        r = await _post(c, "/appy/wake")
+        assert r == {"ok": False, "id": None, "pending": False, "result": "refused: the arm isn't connected"}, r
+        await asyncio.sleep(0.1)
+        assert S.live is False and S.voice_task is None
+        st = await _get(c, "/appy/state")
+        assert st["arm"] == "lost" and st["live"] is False and st["awake"] is False, st     # never awake while lost
+        assert not [x for x in (await _get(c, f"/appy/events?since={seq}&wait=0"))["events"] if x["kind"] == "live"]
+        page = next(iter(S.clients))
+        await sv.handle(page, {"type": "live", "on": True})          # the page's LIVE: nothing to drive either
+        assert S.live is False
+        assert any("isn't connected" in e["msg"] for e in sv.LOGQ), "no word on why Live stayed off"
+        await sv.handle(page, {"type": "live", "on": False})         # off is always fine
+        assert S.live is False
+    _run(go)
+
+
+def test_wake_fails_if_the_arm_link_drops_part_way():
+    """The link going while he gets up (on the way to the perch, or mid-stretch) is never "awake"."""
+    for stage in ("perch", "stretch"):
+        async def go(c, stage=stage):
+            S.port = "/dev/ttyACM0"
+            S.tgt = list(START); S.tgt[0] = 40.0; S.cur = list(S.tgt)
+            r = await _post(c, "/appy/wake")
+            assert r["ok"] and r["pending"], r
+            if stage == "perch": await asyncio.sleep(0.2)
+            else:
+                t0 = asyncio.get_running_loop().time()
+                while S.gesture is None and asyncio.get_running_loop().time() - t0 < 20: await asyncio.sleep(0.02)
+                assert S.gesture is not None, "the stretch never started"
+            S.ser = _Dead()
+            e = await _done_event(c, r["id"], 30)
+            assert not e["ok"] and e["result"] == "the arm link was lost while waking up", (stage, e)
+            st = await _get(c, "/appy/state")
+            assert st["live"] is False and st["arm"] == "lost" and st["awake"] is False, st
+        _run(go)
+
+
+def test_wake_refused_while_holding_something():
+    async def go(c):
+        S.held = {"x": 200.0, "y": 0.0, "name": "pliers"}
+        r = await _post(c, "/appy/wake")
+        assert not r["ok"] and r["id"] is None and r["result"] == "refused: holding pliers", r
+        assert S.live is False and S.tgt == START
+        S.held = {"x": 200.0, "y": 0.0, "name": ""}
+        r = await _post(c, "/appy/wake")
+        assert not r["ok"] and r["result"] == "refused: holding something", r
     _run(go)
 
 

@@ -1184,6 +1184,10 @@ def link_lost(why):
     follow_off("serial link lost")
     voice_cancel()      # a gesture or relax fold must not carry on, and move, once Live is back (his own move is held)
 
+def link_down():
+    """A real arm is configured (not --sim) and its link is gone: nothing a target is set for reaches it."""
+    return S.ser is None and S.port is not None
+
 HEARTBEAT_S = 1.0
 
 def link_heartbeat():
@@ -1401,6 +1405,9 @@ async def handle(ws, m):
             # so nothing jumps), then the arm travels to the start pose under the speed limit, gripper braked
             S.tgt = list(START_POSE); S.tgt[5] = S.cur[5] = 90.0
             S.tool = tool_from_tgt(); await broadcast(S.tool)
+    elif t == "live" and m.get("on") and link_down():
+        # nothing to drive: Live on here would move a model of the arm, and Appy, life and gestures with it
+        log("Live stays OFF: the arm isn't connected (reconnecting; turn Live on once it's back).", "warn")
     elif t == "live":
         S.live = bool(m["on"])
         log("Live " + ("ON" if S.live else "OFF"), "ok" if S.live else "warn")
@@ -2736,7 +2743,7 @@ def appy_state():
     busy = bool((S.pick_task and not S.pick_task.done()) or (S.voice_task and not S.voice_task.done() and not own))
     try: pose = life_pose()
     except Exception: pose = "unknown"
-    return {"live": S.live, "awake": not (S.limp & 0x0F), "limp": (S.limp & 0x0F) == 0x0F,
+    return {"live": S.live, "awake": not (S.limp & 0x0F) and not link_down(), "limp": (S.limp & 0x0F) == 0x0F,
             "arm": "sim" if S.port is None else "up" if S.ser else "lost",
             "page_open": bool(S.clients), "busy": busy, "follow": S.follow,
             "moving": not own and max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) > 1.0,
@@ -2842,7 +2849,8 @@ async def appy_arrive(jid, result):
 
 async def appy_wake_seq(jid):
     """After Live went on: to the perch (Calibrate > Set perch here; the start pose if none is saved),
-    then the wake-up stretch. STOP or Live off cut it short."""
+    then the wake-up stretch. STOP, Live off or the arm's link going cut it short."""
+    lost = "the arm link was lost while waking up"
     try:
         if "perch" in S.cfg:
             where = "his perch"
@@ -2851,23 +2859,31 @@ async def appy_wake_seq(jid):
         else:
             where = "the start pose"
             await handle(VOICE, {"type": "home"})
-        if not await settle(25.0):
-            APPY.finish(jid, False, f"Live went off on the way to {where}" if not S.live else f"didn't reach {where}"); return
+        if not await settle(25.0) or link_down():
+            APPY.finish(jid, False, lost if link_down() else f"Live went off on the way to {where}" if not S.live
+                        else f"didn't reach {where}"); return
         r, ok = await voice_gesture("wake")
         if ok and S.voice_task is not None: await asyncio.wait([S.voice_task])
+        if link_down(): APPY.finish(jid, False, lost); return
         APPY.finish(jid, S.live, f"awake, at {where}" + (f", {S.gesture_last}" if ok else f" ({r})")
                     if S.live else "Live went off while waking up")
     except asyncio.CancelledError:
-        APPY.finish(jid, False, "stopped while waking up"); raise
+        APPY.finish(jid, False, lost if link_down() else "stopped while waking up"); raise
 
 async def appy_wake(req):
     """POST: Live on, every servo engaged where it is, then the start pose and a stretch. The one way
-    Appy turns Live on, and only with a page (a STOP button) open."""
+    Appy turns Live on, and only with a page (a STOP button) open, the arm connected, nothing held, no
+    hand in view and, with Live on, the arm not where a person put it (he would be driven off it)."""
     if not _appy_local(req): return _appy_json({"ok": False, "result": "Appy only, from this computer"}, 403)
-    if not S.clients: return _appy_json({"ok": False, "id": None, "pending": False,
-                                         "result": "refused: no page is open (open the DUMMY app first)"})
-    if S.pick_task and not S.pick_task.done():
-        return _appy_json({"ok": False, "id": None, "pending": False, "result": "busy: a pick is running"})
+    def no(why): return _appy_json({"ok": False, "id": None, "pending": False, "result": why})
+    if not S.clients: return no("refused: no page is open (open the DUMMY app first)")
+    if link_down(): return no("refused: the arm isn't connected")
+    if S.pick_task and not S.pick_task.done(): return no("busy: a pick is running")
+    if S.held: return no(f"refused: holding {S.held['name'] or 'something'}")
+    now = time.time()
+    if life_sight(now) == "hand" or now - S.hand_at < HAND_CLEAR_S: return no("refused: a hand is in view")
+    if S.live and S.life_placed and life_pose() == "other":
+        return no("refused: someone put the arm where it is (turn Live off to hand him back)")
     jid = APPY.new_job("wake")
     voice_cancel()
     if not S.live: await handle(VOICE, {"type": "live", "on": True})
