@@ -504,6 +504,15 @@ def test_appy_talking_about_him_gets_a_tilt_at_appy_and_no_mood_change():
     t[0] += 2; assert L.appy("appy_about", ctx()) is not None
     assert L.appy("appy_about", ctx(calm=True)) is None and L.appy("appy_about", ctx(mode="off")) is None
 
+def test_a_word_from_appy_dropped_at_a_closed_gate_starts_no_cooldown():
+    # Live off, the hush after the controls, a hand: the server drops the move, so it must not use up the
+    # minute either, or the next line (gate open by then) is "noted" too
+    for intent in ("appy_tease", "appy_praise", "appy_about"):
+        L = life(); g = L.mood.grudge_now()
+        assert L.appy(intent, ctx(can_move=False)) is None
+        if intent == "appy_tease": assert L.mood.grudge_now() > g         # the mood still heard it
+        t[0] += 5; assert L.appy(intent, ctx()) is not None, intent
+
 def test_a_mention_never_blocks_the_next_digs_comeback():
     L = life(); assert L.appy("appy_about", ctx())
     assert L.appy("appy_tease", ctx()) is not None            # straight after the tilt
