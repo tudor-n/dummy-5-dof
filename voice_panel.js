@@ -15,6 +15,7 @@
   css.textContent = [
     '.vchip{height:26px;line-height:24px;padding:0 10px;border:1px solid #3a3a3a;border-radius:3px;color:#8a8a8a;font-weight:600;font-size:11px;letter-spacing:.1em;white-space:nowrap}',
     '.vchip.g{border-color:#30d158;color:#30d158}.vchip.a{border-color:#ffb020;color:#ffb020}.vchip.w{border-color:#fff;color:#fff}.vchip.r{border-color:#d92d20;color:#ff6a5c}',
+    '.b.vsp{height:36px;line-height:34px;font-size:11px;letter-spacing:.04em}',
     '.b.vptt{height:104px;line-height:102px;font-size:15px}.b.vptt.on{background:#30d158;border-color:#30d158;color:#000}',
     '.vmt{background:#262626;border-radius:2px;overflow:hidden}.vmf{position:absolute;left:0;top:0;height:100%;width:0;background:#8a8a8a}.vmf.sp{background:#30d158}',
     '.vmn{position:absolute;top:0;width:2px;height:100%;background:#000;display:none}',
@@ -145,9 +146,10 @@
     return '<div class="x sl2" style="left:16px;top:' + t + 'px;width:200px;font-size:14px;line-height:18px;color:#fff">' + s[1] + '<br><span class="f" style="font-size:11px;line-height:14px">' + s[2] + '</span></div>' +
       A.hSliderHTML('vs_' + s[0], 228, t - 6, 330) + '<div id="vsv_' + s[0] + '" class="x m" style="left:568px;top:' + (t + 10) + 'px;width:80px;font-size:16px;line-height:20px;text-align:right"></div>';
   }
-  function perSliders() { var o = ''; each(PSLD, function (s, i) { o += sliderHTML(s, 134 + i * 46); }); return o; }
+  function perSliders() { var o = ''; each(PSLD, function (s, i) { o += sliderHTML(s, 128 + i * 40); }); return o; }
   // life (life.py): mode, how often he moves on his own, quiet hours, his mood and why he is still
   var LMODES = [['off', 'Off'], ['dozing', 'Dozing'], ['awake', 'Awake']];
+  var PLACE = { desk: 'at the desk', workbench: 'at the bench', doorway: 'in the doorway', corner: 'in the corner', out: 'out' };
   var BARS = [['lbh', 'Happy'], ['lbe', 'Energy'], ['lba', 'Needs attention']];
   var WHAT = { praise: 'praised', scold: 'scolded', thanks: 'thanked', hello: 'greeted', appy_tease: 'teased by Appy', appy_praise: 'praised by Appy' };
   function stepHTML(id, l, t) {
@@ -158,22 +160,28 @@
   }
   function lifeHTML() {
     var o = '';
-    each(LMODES, function (m, i) { o += '<div class="x pl" data-a="vlife" data-m="' + m[0] + '" style="left:' + (16 + i * 102) + 'px;top:236px;width:96px">' + m[1] + '</div>'; });
-    o += '<div class="x" style="left:16px;top:288px;width:150px;font-size:14px;line-height:18px;color:#fff">Idle moves</div>' +
-      '<div id="vlidl" class="x m" style="left:150px;top:288px;width:158px;font-size:13px;line-height:18px;text-align:right"></div>' +
-      A.hSliderHTML('vs_idle_every', 16, 296, 292) +
-      '<div class="x" style="left:16px;top:350px;width:48px;font-size:14px;line-height:32px;color:#fff">Quiet</div>' +
-      stepHTML('vqf', 64, 350) + '<div class="x f" style="left:168px;top:350px;width:28px;font-size:13px;line-height:32px;text-align:center">to</div>' + stepHTML('vqt', 200, 350);
+    each(LMODES, function (m, i) { o += '<div class="x pl" data-a="vlife" data-m="' + m[0] + '" style="left:' + (16 + i * 102) + 'px;top:208px;width:96px">' + m[1] + '</div>'; });
+    o += '<div class="x" style="left:16px;top:258px;width:150px;font-size:14px;line-height:18px;color:#fff">Idle moves</div>' +
+      '<div id="vlidl" class="x m" style="left:150px;top:258px;width:158px;font-size:13px;line-height:18px;text-align:right"></div>' +
+      A.hSliderHTML('vs_idle_every', 16, 266, 292) +
+      '<div class="x" style="left:16px;top:312px;width:48px;font-size:14px;line-height:32px;color:#fff">Quiet</div>' +
+      stepHTML('vqf', 64, 312) + '<div class="x f" style="left:168px;top:312px;width:28px;font-size:13px;line-height:32px;text-align:center">to</div>' + stepHTML('vqt', 200, 312);
     each(BARS, function (b, i) {
-      var t = 240 + i * 22;
+      var t = 214 + i * 22;
       o += '<div class="x lb" style="left:340px;top:' + (t + 2) + 'px">' + b[1] + '</div>' +
         '<div class="x" style="left:476px;top:' + (t + 2) + 'px;width:172px;height:10px;border:1px solid #3a3a3a"><div id="' + b[0] + '" class="x" style="left:0;top:0;width:0;height:10px;background:#fff"></div>' +
         (i == 0 ? '<div class="x" style="left:85px;top:-3px;width:1px;height:16px;background:#5c5c5c"></div>' : '') + '</div>';
     });
-    o += '<div id="vlwhy" class="x" style="left:340px;top:314px;width:308px;height:18px;font-size:13px;line-height:18px;white-space:nowrap;overflow:hidden"></div>' +
-      '<div id="vlev" class="x vcv f" style="left:340px;top:336px;width:308px;height:48px;font-size:13px;line-height:16px;overflow:hidden;white-space:pre"></div>';
-    return '  ' + o + B('', 'vperch', 496, 2, 152, 'Save perch here', ' id="vperch"');
+    o += '<div id="vlwhy" class="x" style="left:340px;top:284px;width:308px;height:18px;font-size:13px;line-height:18px;white-space:nowrap;overflow:hidden"></div>' +
+      '<div id="vlev" class="x vcv f" style="left:340px;top:326px;width:308px;height:48px;font-size:13px;line-height:16px;overflow:hidden;white-space:pre"></div>';
+    o += '<div id="vlplace" class="x" style="left:340px;top:304px;width:308px;height:18px;font-size:13px;line-height:18px;white-space:nowrap;overflow:hidden"></div>';
+    // a tap saves where the arm is now as that pose or spot (it never goes there): "Save:" says so. 16..332, clear of #vlev (340)
+    o += '<div class="x f" style="left:16px;top:348px;width:42px;font-size:13px;line-height:36px">Save:</div>';
+    o += B('vsp', 'vperch', 62, 348, 50, 'Perch', ' id="vperch"');
+    each(SPOTS, function (n, i) { o += B('vsp', 'vspot', 117 + i * 55, 348, 50, n[1], ' id="vsp_' + n[0] + '" data-n="' + n[0] + '"'); });
+    return '  ' + o;
   }
+  var SPOTS = [['desk', 'Desk'], ['appy', 'Appy'], ['bench', 'Bench'], ['door', 'Door']];
   var TRY = [['nod', 'Nod'], ['shake', 'Shake'], ['dance', 'Dance'], ['wave', 'Wave'], ['bow', 'Bow'], ['huh', 'Huh?'], ['sad', 'Sad']];
   function tryButtons() { var o = ''; each(TRY, function (g, i) { o += B('', 'vgest', 60 + i * 84, 52, 78, g[1], ' data-g="' + g[0] + '"'); }); return o; }
   each(SLD, function (s, i) { h.push(sliderHTML(s, 4 + i * 74)); });
@@ -197,7 +205,7 @@
     '  <div id="vglast" class="x vcv" style="left:60px;top:102px;width:588px;height:22px;font-size:13px;line-height:22px;overflow:hidden;white-space:nowrap"></div>',
     perSliders(),
     lifeHTML(),
-    '  <div class="x f" style="left:16px;top:388px;width:632px;font-size:11px;line-height:14px">Needs Live on. Gestures are small and shrink near limits. STOP ends them. Reactions: the Commands page.</div>',
+    '  <div class="x f" style="left:16px;top:388px;width:632px;font-size:11px;line-height:14px">Needs Live on. STOP ends gestures. Save each spot from the perch, markers in view; hold one to clear it.</div>',
     ' </div>',
     '</div>',
     // microphone picker, over the whole tab
@@ -247,6 +255,12 @@
     if (v != null) set(k, (v + 24 + (+e.getAttribute('data-d'))) % 24);
   } });
   act('vperch', { tap: function () { send({ type: 'setperch' }); } });
+  // a spot: tap saves where he faces now, hold 0.7 s clears it (the release after a hold does nothing more)
+  act('vspot', {
+    down: function (e) { e._lp = false; clearTimeout(e._lt); e._lt = setTimeout(function () { e._lp = true; send({ type: 'clearspot', name: e.getAttribute('data-n') }); }, 700); },
+    up: function (e) { clearTimeout(e._lt); },
+    tap: function (e) { if (e._lp) e._lp = false; else send({ type: 'setspot', name: e.getAttribute('data-n') }); }
+  });
   act('vgest', { tap: function (e) { send({ type: 'gesture', name: e.getAttribute('data-g') }); } });
   // push to talk: resent every 100 ms while held, like creep, so a lost release ends it after the server's 0.4 s
   var pttRep = null;
@@ -405,6 +419,9 @@
     each(view.querySelectorAll('[data-a=vlife]'), function (e) { tog(e, 'on', on && e.getAttribute('data-m') == mode); tog(e, 'dis', !on); });
     each(view.querySelectorAll('[data-a=vqh]'), function (e) { tog(e, 'dis', !on); });
     tog($('vperch'), 'dis', !on);
+    var sp = on && L.spots ? L.spots : [];
+    each(SPOTS, function (n) { var e = $('vsp_' + n[0]); tog(e, 'dis', !on); tog(e, 'on', sp.indexOf(n[0]) >= 0); });
+    txt($('vlplace'), 'Tudor: ' + (on && L.place && L.place != 'unknown' ? PLACE[L.place] || L.place : 'unknown'));
     var ie = cf.idle_every || 120; SL.idle_every.set(ie);
     if (SL.idle_every.drag == null) txt($('vlidl'), cf.chatty ? 'CHATTY TEST: 20-40 s' : 'about every ' + Math.round(ie) + ' s');
     A.cls($('vlidl'), 'x' + (cf.chatty ? ' vcv a' : ' m'));     // the test mode is on: in amber, in place of the interval

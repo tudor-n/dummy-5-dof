@@ -23,12 +23,12 @@ are in Appy's `docs/superpowers/specs/2026-12-12-robots-design.md`.
 
 | | |
 |---|---|
-| `GET /appy/state` | `{live, awake, limp, arm: sim/up/lost, page_open, busy, follow, moving, held, voice_mode, appy_mode, seq, life_mode, pose, own_move, life_chatty}`. `busy` and `moving` are about what he was told (a pick, a gesture, a relax, a step); his own moves (life) are neither, since anything Appy asks cuts them short at once. `own_move`: one of them is running. `life_mode`: `off`, `dozing` or `awake`. `pose`: `rest` (down on the desk, engaged; `awake` is still true there), `perch`, `limp`, `other` or `unknown`. `life_chatty`: the chatty test mode is on (the Personality page's Chatty test switch): his own moves come every 20 to 40 s; nothing else changes, every safety check is the same. Read only: Appy can follow it, not set it. |
-| `POST /appy/say {text, need_wake, intent}` | A phrase, as Tudor would say it ("pick up the pliers", "up 3 cm", "wave"). The reply is immediate: `{id, kind, cmd, ok, result, pending}`. A command that takes a while (`pending`: a pick, a gesture, even a step until the arm has got there) reports later with a `done` event. `need_wake`: Appy's mic heard it in focus mode, so it counts only if it names DUMMY. `intent` (default `tudor_asked`) goes to `voice_act` in `ev["intent"]` for DUMMY's personality. `appy_tease` and `appy_praise` are Appy's words, never orders: a command in them isn't acted on (a stop apart). `appy_own` acts only on a gesture (the spoken reactions: wave, bow, dance, ...), never a pick, a carry or a move. |
+| `GET /appy/state` | `{live, awake, limp, arm: sim/up/lost, page_open, busy, follow, moving, held, voice_mode, appy_mode, seq, life_mode, pose, own_move, life_chatty, talk_intents}`. `busy` and `moving` are about what he was told (a pick, a gesture, a relax, a step); his own moves (life) are neither, since anything Appy asks cuts them short at once. `own_move`: one of them is running. `life_mode`: `off`, `dozing` or `awake`. `pose`: `rest` (down on the desk, engaged; `awake` is still true there), `perch`, `limp`, `other` or `unknown`. `life_chatty`: the chatty test mode is on (the Personality page's Chatty test switch): his own moves come every 20 to 40 s; nothing else changes, every safety check is the same. Read only: Appy can follow it, not set it. `talk_intents`: the `/appy/say` intents he treats as talk, never as orders (`["appy_tease", "appy_praise", "appy_about"]`, from `server.APPY_TALK_INTENTS`), so Appy needn't keep its own copy. |
+| `POST /appy/say {text, need_wake, intent}` | A phrase, as Tudor would say it ("pick up the pliers", "up 3 cm", "wave"). The reply is immediate: `{id, kind, cmd, ok, result, pending}`. A command that takes a while (`pending`: a pick, a gesture, even a step until the arm has got there) reports later with a `done` event. `need_wake`: Appy's mic heard it in focus mode, so it counts only if it names DUMMY. `intent` (default `tudor_asked`) goes to `voice_act` in `ev["intent"]` for DUMMY's personality. `appy_tease` and `appy_praise` are Appy's words, never orders: a command in them isn't acted on (a stop apart). `appy_own` acts only on a gesture (the spoken reactions: wave, bow, dance, ...), never a pick, a carry or a move. An empty or null `intent` is `tudor_asked`, as none; one that isn't a string, or text or an intent that isn't valid Unicode (a lone surrogate), is a 400 and nothing starts. |
 | `POST /appy/wake` | Live on (or Wake all if it already was), his perch (Calibrate > Set perch here; the start pose if none is saved), then the wake-up stretch. Refused if no page is open, the arm isn't connected (`arm: lost`; the page's Live stays off then too, and `awake` is false), a pick is running, he is holding something, a hand is in the camera's view (or was in the last 3 s), or, with Live on, the arm is where a person put it. The link going part way fails it: "the arm link was lost while waking up". |
 | `POST /appy/sleep` | Park on the desk, then go limp (the spoken relax). Already down on the rest pose (Dozing), he goes limp where he is. The `done` event is ok only if DUMMY ended limp. |
 | `POST /appy/stop` | STOP. |
-| `POST /appy/presence {place, first_today, away_s, t}` | Where Tudor is, from Appy's cameras, in Appy's place names: `desk`, `workbench`, `doorway`, `corner`, `out`, `unknown` (any other place: 400). Sent on every change, every arrival (with `first_today` and `away_s`; otherwise false/null), and every 60 s; older than 120 s means unknown. Stored (`APPY.presence()`) and handed to `server.APPY_ON_PRESENCE` (DUMMY's personality) if set. |
+| `POST /appy/presence {place, first_today, away_s, t}` | Where Tudor is, from Appy's cameras, in Appy's place names: `desk`, `workbench`, `doorway`, `corner`, `out`, `unknown` (any other place: 400). Sent on every change, every arrival (with `first_today` and `away_s`; otherwise false/null), and every 60 s; older than 120 s means unknown. An `away_s` or `t` that isn't a finite number (a string, NaN, inf, an integer too big for a float) counts as null (`t`: now). Stored (`APPY.presence()`) and handed to `server.APPY_ON_PRESENCE` (DUMMY's personality) if set. |
 | `POST /appy/talking {on}` | Appy started (or stopped) talking. Until 3 s after it stops, DUMMY's own ear ignores what it hears (it's Appy's voice, "Dummy, put it down" in a reply), apart from a stop. A "talking" never ended stops counting after 60 s. |
 | `GET /appy/events?since=N&mode=banter\|focus&wait=S` | A long poll (at most 5 s): `{seq, events}`. Each poll also tells DUMMY that Appy is there, and which mode it is in. |
 
@@ -41,7 +41,46 @@ A job that a STOP or Live going off cut short is reported `ok: false` ("stopped 
 settings) `/appy/say` answers `ok: false`: nothing was done.
 
 Events: `done {id, cmd, ok, result, held}`, `live {on}`, `heard {text, heard_id, source}`, `stopped {by}`,
-and `report` (DUMMY's personality, coming in `life.py`).
+and `report`:
+
+`report {did, why, at, mood, ok, interrupted, refused?}` is what DUMMY did at Appy: his answer to a tease, praise
+or mention (`appy_tease`, `appy_praise`, `appy_about`), and an `appy_own` order answered with attitude (a tilt
+first, a shake after, or a refusal). A plain `appy_own` order (Appy's focus, quiet hours, inside the 60 s brake)
+has only its `done`; his own idle moves and his reactions to where Tudor is send no report. Each answer sends
+exactly one report however it ends, even one stopped before it began. `did`: what he did,
+past tense ("turned his back on you", "mocked you"); `why`: what set it off ("you teased him"); `at`: always
+`"appy"` (the spot he faced); `mood`: his mood in brief (score, energy, grudge); `ok`; `interrupted`; and
+`refused: true` when he refused an order and played that out.
+A move cut short (a hand, STOP, Live off) reads "<did>, but was stopped partway" with `ok: false` and
+`interrupted: true`. A refused `appy_own` job's `done` event is `ok: false` with "refused: <did>", and its report
+also says it (`refused: true`), so Appy needn't parse words.
+
+### Intents and DUMMY's personality
+
+`POST /appy/say` `intent`: `tudor_asked` (default; Tudor's request relayed, always done plainly, however he
+feels), `appy_own` (Appy's own idea: a gesture only), `appy_tease` and `appy_praise` (Appy's words about him, never
+orders), `appy_about` (plain talk about him: a head tilt at Appy, with its own 60 s gap that never blocks a
+comeback). **Any other intent is talk**, never an order. The mood hears teases and praise; he answers with attitude
+by his grudge (see docs/ARCHITECTURE.md > Life), but at most once per 60 s (the bicker brake), never in quiet
+hours, Appy's focus or with life off: then an `appy_own` order plays plainly.
+
+Every move Appy causes (an `appy_own` answer, plain or with attitude; a tease, praise or about reaction) never
+starts with a hand in view or within 3 s of one, and a hand stops it. With life off, no camera, or a blind hand
+check, Appy's `appy_own` gesture orders are refused, and so they are while his life has crashed ("life
+crashed"). They are refused too with follow on ("follow is on": Tudor drives him by hand), while he holds
+something ("holding something": a dance or a mock would open the gripper on it), while a pick waits for Tudor's
+yes ("waiting for yes": the question stays open), when a person has put him somewhere off the perch ("he's been
+put somewhere by hand": that pose stays set), and down at rest after Tudor told him to rest ("resting: you told
+him to rest": Tudor's rest wins until Tudor next talks to him, touches the controls or changes the mode). The same
+holds for the tease, praise and about reactions: the mood hears Appy, he doesn't move. An `appy_own` order is attention for his mood, never Tudor's praise, hello or thanks. Tudor's
+relayed requests are unchanged. In dry run Appy's
+words still change his mood, but nothing moves and Appy gets `ok: false`; where Tudor is moves nothing either (no
+place reactions). "Good boy" heard by both ears (DUMMY's own, passed to Appy in banter, and Appy's relay of it,
+which may come up to 30 s later after a model turn, or first) feeds his mood once and moves him once; said twice,
+it counts twice.
+
+**The matching Appy-side change** is draft PR #76: Appy sends every dig and every bit of praise (`appy_tease`,
+`appy_praise`) and `appy_about` for plain talk about him, including the "he" lines on Tudor's turns about Dummy.
 
 ## DUMMY's own ear while Appy is there
 

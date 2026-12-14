@@ -537,6 +537,9 @@ def test_appys_own_words_are_never_orders_and_its_own_orders_only_gestures():
         assert not r["ok"] and "gestures" in r["result"], r
         assert S.tgt == START and S.pick_task is None                  # nothing moved
         r = await _post(c, "/appy/say", {"text": "Dummy, wave", "intent": "appy_own"})
+        assert r["cmd"] == "hello" and not r["ok"] and "no hand check" in r["result"], r   # no life: nothing would stop it
+        assert S.tgt == START and S.voice_task is None
+        r = await _post(c, "/appy/say", {"text": "Dummy, wave"})                     # Tudor's ask, relayed: as before
         assert r["ok"] and r["cmd"] == "hello", r
         async def hook(text, intent, m): got.append((intent, m["kind"], m.get("refused_cmd"))); return "rolled his eyes", True
         sv.APPY_ON_UNMATCHED = hook
@@ -548,6 +551,29 @@ def test_appys_own_words_are_never_orders_and_its_own_orders_only_gestures():
         assert r["ok"] and r["cmd"] == "stop", r                       # a stop is always a stop
     _run(go, live=True, limp=0)
     assert got and got[0][0] == "appy_praise" and got[0][1] == "unknown", got
+
+
+def test_a_line_about_him_is_talk_never_an_order():
+    """appy_about: Appy talking about DUMMY. Even with a command phrase in it, it is never acted on."""
+    async def go(c):
+        r = await _post(c, "/appy/say", {"text": "Dummy could pick up the pliers", "intent": "appy_about"})
+        assert r["cmd"] == "pick", r                                   # it did read as a command...
+        assert not r["ok"] and "not an order" in r["result"], r       # ...and it is not one
+        r = await _post(c, "/appy/say", {"text": "Dummy could pick up the pliers if he tried", "intent": "appy_about"})
+        assert not r["ok"] and r["kind"] == "unknown", r
+        assert S.tgt == START and S.pick_task is None and S.held is None
+    _run(go, live=True, limp=0)
+
+
+def test_an_unknown_intent_is_talk_never_an_order():
+    """Fail-closed: an intent outside tudor_asked, appy_own and Appy's talk (a typo, a newer Appy) is talk."""
+    async def go(c):
+        r = await _post(c, "/appy/say", {"text": "Dummy, wave", "intent": "appy_owm"})
+        assert r["cmd"] == "hello" and not r["ok"] and "not an order" in r["result"], r
+        r = await _post(c, "/appy/say", {"text": "Dummy could pick up the pliers", "intent": "appy_abuot"})
+        assert r["cmd"] == "pick" and not r["ok"] and "not an order" in r["result"], r
+        assert S.tgt == START and S.voice_task is None and S.pick_task is None
+    _run(go, live=True, limp=0)
 
 
 def test_only_this_computer():

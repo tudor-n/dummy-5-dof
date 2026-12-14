@@ -334,6 +334,7 @@ class S:
     life_resume = False   # a hand stopped him mid-move: ease back to the perch once it has gone
     life_placed = False   # a person put the arm where it is (manual or spoken move): Dozing won't settle from there
     rise_task = None      # a spoken reaction getting up off the desk first (life_rise_and): voice_cancel() holds it
+    life_fed = {}         # ("ear" or "relay", cmd) -> when that ear's hearings of cmd fed the mood, not yet paired (life_feeds)
     manual_at = 0.0       # the last page message that took the arm over (follow_breaks): life hushes after it
     hand_at = 0.0         # the last time the hand check saw a hand
     gesture_last = ""     # what the last gesture did, for the Personality page
@@ -359,7 +360,9 @@ NEWLOGS = []                           # drained by control_loop and broadcast
 
 def log(msg, lvl="info"):
     e = {"type": "log", "t": time.strftime("%H:%M:%S"), "lvl": lvl, "msg": msg}
-    print(f"[{lvl}] {msg}"); LOGQ.append(e); NEWLOGS.append(e)
+    try: print(f"[{lvl}] {msg}")
+    except UnicodeEncodeError: print(f"[{lvl}] {msg}".encode("ascii", "backslashreplace").decode())   # a console that can't show it
+    LOGQ.append(e); NEWLOGS.append(e)
     APPY.job_log(lvl, msg)      # how an Appy job went (see appy_link.py)
 
 def tool_from_tgt():
@@ -892,6 +895,71 @@ async def ease_back():
     finally:
         S.slow = 0.0
 
+SPOTS = ("desk", "appy", "bench", "door")   # config.json "spots": {name: {"base": joint deg, "pitch": joint deg | None}}
+SPOT_WORDS = {"desk": "the desk", "appy": "Appy", "bench": "the bench", "door": "the door"}
+LOOK_DPS = 60.0            # a look toward a spot moves no faster than this (or the gesture speed, if slower)
+
+def spot_servos(name, away=False):
+    """perch_servos() turned to face saved spot `name`: its base, and its wrist when a pitch was saved. away:
+    the base mirrored about the perch's. None when it isn't saved (or is hand-edited into nonsense) or a
+    servo would be outside its joint min/max."""
+    spots = S.cfg.get("spots"); sp = spots.get(name) if isinstance(spots, dict) else None
+    if not isinstance(sp, dict): return None
+    s, J = perch_servos(), S.cfg["joints"]
+    try:
+        want = {0: float(sp["base"])}
+        if sp.get("pitch") is not None: want[3] = float(sp["pitch"])
+    except (KeyError, TypeError, ValueError): return None
+    if away: want[0] = 2 * joint_angles(s, S.cfg)[0] - want[0]
+    for i, a in want.items(): s[i] = round(J[i]["zero"] + J[i]["sign"] * a / (J[i].get("gain", 1.0) or 1.0), 2)
+    for i in range(5):
+        lo, hi = sorted((float(J[i]["min"]), float(J[i]["max"])))
+        if not lo <= s[i] <= hi: return None      # (NaN fails this too)
+    return s
+
+def away_sign():
+    """+1 / -1: the way turn_back swings from the perch, away from the appy spot (+1 with none saved)."""
+    spots = S.cfg.get("spots")
+    try: d = float(spots["appy"]["base"]) - joint_angles(perch_servos(), S.cfg)[0]
+    except (KeyError, TypeError, ValueError): return 1.0
+    return -1.0 if d > 0 else 1.0
+
+def look_clear(dest):
+    """The tool stays above a gesture's floor (the table + gestures.FLOOR_MM) all along the straight joint
+    move from the target to dest, as plan() keeps every keyframe of a gesture."""
+    a = list(S.tgt)
+    for k in range(41):
+        s = [a[i] + (dest[i] - a[i]) * k / 40 for i in range(5)] + [a[5]]
+        x, y, z = fk(s, S.cfg)[0][-1]
+        if z < (V.table_z(x, y) if V is not None else 5.0) + gestures.FLOOR_MM: return False
+    return True
+
+async def turn_to(dest):
+    """An absolute move to dest (5 servo values) at LOOK_DPS at most (and no faster than a gesture); one that
+    also moves the shoulder or elbow (from a pose off the perch) is a pose change, at REST_DESCENT_DPS. False
+    the moment settle() is, with the arm held where it is: nothing is left queued."""
+    try:
+        look_only = max(abs(dest[i] - S.tgt[i]) for i in (1, 2)) <= 1.0
+        S.slow = min(LOOK_DPS, HEAR.s["gesture_speed"] if HEAR is not None else 120.0) if look_only else REST_DESCENT_DPS
+        S.tgt[:5] = list(dest)
+        if not await settle(): hold_here(); return False
+        S.tool = tool_from_tgt()
+        return True
+    except asyncio.CancelledError:
+        # Cancelled from outside (another command, voice off, the last page): voice_cancel() holds only his own
+        # moves, so held here; unless whoever cancelled has already given the arm a target of its own.
+        if S.tgt[:5] == list(dest): hold_here()
+        raise
+    finally:
+        S.slow = 0.0
+
+async def look(name, away=False):
+    """Face saved spot `name` (or away from it), slowly; False without moving when it doesn't resolve or the
+    way there passes near the table."""
+    dest = spot_servos(name, away)
+    if dest is None or not look_clear(dest): return False
+    return await turn_to(dest)
+
 async def rest_seq():
     """The Rest pose button (and "Dummy, rest pose"): park and stay engaged."""
     try:
@@ -1353,7 +1421,14 @@ async def handle(ws, m):
         S.tool = tool_from_tgt(); await broadcast(S.tool)
     elif t == "setperch" and not perch_ok():
         pass                       # perch_ok() said why
-    elif t in ("setzero", "flip", "setlim", "links", "setrest", "setperch"):
+    elif t in ("setspot", "clearspot") and m.get("name") not in SPOTS:
+        log(f"No such spot: {str(m.get('name'))[:40]!r}", "warn")
+    elif t == "setspot" and S.limp & 0x0F:
+        log("Spot not saved: an arm joint is relaxed, so its target is not where it is. Wake it and jog it there first.", "warn")
+    elif t == "setspot" and not markers_seen():
+        # facing it, life would hold still (it can't see hands there) and never ease back
+        log(f'Spot "{m["name"]}" not saved: the camera can\'t see his markers here', "warn")
+    elif t in ("setzero", "flip", "setlim", "links", "setrest", "setperch", "setspot", "clearspot"):
         if t == "setzero":
             i = int(m["joint"]); S.cfg["joints"][i]["zero"] = round(S.tgt[i], 1)
         elif t == "setrest":       # Calibrate > Set rest here: wherever the arm was jogged to park
@@ -1365,6 +1440,13 @@ async def handle(ws, m):
             S.cfg["perch"] = [round(v, 1) for v in S.tgt[:5]]
             x, y, z = fk(S.tgt, S.cfg)[0][-1]
             log(f"Perch set here: tool at ({x:.0f}, {y:.0f}, {z:.0f})", "ok")
+        elif t in ("setspot", "clearspot"):     # Personality > Save desk / Appy / bench / door direction
+            if not isinstance(S.cfg.get("spots"), dict): S.cfg["spots"] = {}
+            if t == "clearspot": S.cfg["spots"].pop(m["name"], None); log(f'Spot "{m["name"]}" cleared', "ok")
+            else:
+                a = joint_angles(S.tgt, S.cfg)
+                S.cfg["spots"][m["name"]] = {"base": round(a[0], 1), "pitch": round(a[3], 1)}
+                log(f'Spot "{m["name"]}" saved here: base {a[0]:.0f}°', "ok")
         elif t == "flip":
             i = int(m["joint"]); S.cfg["joints"][i]["sign"] *= -1
         elif t == "setlim":
@@ -1497,7 +1579,7 @@ def voice_save(s):
 def voice_boot():
     """Make the Hearing object (cheap: nothing heavy loads until voice is on), and start it when
     voice.json says it was on."""
-    global HEAR, LOOP, LIFE
+    global HEAR, LOOP, LIFE, APPY_ON_PRESENCE, APPY_ON_UNMATCHED
     LOOP = asyncio.get_running_loop()
     if life is not None and LIFE is None:       # built even when hearing can't load: the mood is not about the microphone
         try:
@@ -1505,6 +1587,8 @@ def voice_boot():
             try: LIFE.mood.load(json.loads(LIFE_PATH.read_text()))
             except (OSError, ValueError): pass
         except Exception as e: LIFE = None; print("Life disabled:", e)
+    if LIFE is not None:        # where Tudor is, and what Appy says of him, reach his life (Parts B, C)
+        APPY_ON_PRESENCE, APPY_ON_UNMATCHED = life_presence, life_appy_said
     try:
         from hearing import Hearing
         try: s = json.loads(VOICE_PATH.read_text())
@@ -1528,6 +1612,8 @@ def voice_status():
     if LIFE is not None:        # his mood, for the Personality page; why = what keeps him still ('' = he may move)
         try:
             vs["life"] = LIFE.snapshot(life_ctx(S.life_why)); vs["life"]["events"] = vs["life"]["events"][:5]; vs["life"]["why"] = S.life_why
+            sp = S.cfg.get("spots"); vs["life"]["place"] = life_place()      # where Tudor is; the spots saved (their names)
+            vs["life"]["spots"] = sorted(n for n in SPOTS if isinstance(sp, dict) and n in sp)
         except Exception as e: log(f"Life: status failed ({type(e).__name__}: {e})", "warn")
     return vs
 
@@ -1824,14 +1910,24 @@ async def voice_act(cmd, say, arg=None, ev=None):
     if cmd == "stop":       # stop never moves anything: it works in dry run and with no page open too
         voice_cancel(); await handle(VOICE, {"type": "stop"}); return "stopped", True
     if cmd in ("confirm", "cancel"): return voice_answer(cmd == "confirm")
+    own = ev is not None and ev.get("intent") == "appy_own" and (cmd in GESTURE_FOR or cmd == "trick")
+    if own and not HEAR.s["dry_run"]:   # Appy's own idea: never with a hand in view, and a hand stops it (as his own
+        why = appy_own_gate(time.time())    # moves); checked before the "no" below, so it never answers Tudor's yes
+        if why: S.gesture_last = f"didn't move: {why}"; return S.gesture_last, False
     if S.voice_ask: voice_answer(False)          # anything else said while a pick waits for yes is a no
     fn, flags = VOICE_DO.get(cmd, (None, ""))
     if HEAR.s["dry_run"] and "q" not in flags: return "dry run, not acted on", True
     if not S.clients: return "refused: no page is open", False
     # a reaction cancels what is running only if it will really move, and never a relax fold
     if cmd in GESTURE_FOR or cmd == "trick":
-        if LIFE is not None: return await life_react(cmd)
-        return await voice_gesture(GESTURE_FOR.get(cmd) or random.choice(("nod", "shake", "wave", "bow", "dance")), spoken=True)
+        if LIFE is None:
+            return await voice_gesture(GESTURE_FOR.get(cmd) or random.choice(("nod", "shake", "wave", "bow", "dance")), spoken=True)
+        before = S.voice_task
+        r = await life_react(cmd, intent=ev.get("intent") if ev else None)
+        t = S.voice_task
+        if own and r[1] and t is not before and t is not None and not t.done():
+            S.life_task = t; S.life_move = True     # watched as his own: life_tick halts it for a hand, then eases back
+        return r
     if fn is not None:
         S.life_resume = False                              # what he is told wins over easing back to the perch
         if LIFE is not None: LIFE.touch()                  # any real command is company
@@ -1878,6 +1974,9 @@ async def voice_event(ev):
     if appy_link.ear_decision(ev, APPY.mode, APPY.routing()) == "forward":
         # Appy routes what is said in the lab (banter), or it wasn't for DUMMY (focus): Appy decides
         APPY.push("heard", text=ev.get("text", ""), heard_id=ev.get("id"), source=ev.get("source", "vad"))
+        if LIFE is not None and ev.get("kind") == "command" and ev.get("cmd") in life.FEEDS and life_feeds(ev["cmd"], "ear"):
+            # "good boy" said in the lab lifts his mood whether or not Appy relays it (once: life_feeds)
+            LIFE.mood.feed(life.FEEDS[ev["cmd"]]); life_save()
         ev["result"], ev["ok"] = "passed to Appy", True
         log(f'Voice: "{ev.get("text", "")}" -> passed to Appy')
         VOICEQ.append(ev); await broadcast({"type": "voice_heard", "ev": ev}); return
@@ -1977,9 +2076,13 @@ def life_sight(now):
         hand = bool(ob.hand)
     except Exception: return "blind"
     if hand: S.hand_at = now; return "hand"
-    try: on_arm = bool(V.pose_health()[0])
-    except Exception: on_arm = False       # unknown is not safe
-    return "" if on_arm else "away"
+    return "" if markers_seen() else "away"
+
+def markers_seen():
+    """The camera sees the markers around the arm, so it would see a hand near it (life_sight's 'away' if not)."""
+    if V is None: return False
+    try: return bool(V.pose_health()[0])
+    except Exception: return False         # unknown is not safe
 
 def life_gates(now):
     """'' when he may start a move of his own, else the first reason he may not."""
@@ -1991,6 +2094,10 @@ def life_gates(now):
     if S.held: return "holding something"
     if S.voice_task and not S.voice_task.done(): return "busy"
     if S.creep or max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) > 1.0: return "the arm is moving"
+    return life_near(now)
+
+def life_near(now):
+    """The part of life_gates() about Tudor's hands: '' when no hand is near and the check could see one."""
     if now - S.manual_at < LIFE_HUSH_S: return "you touched the controls"
     seen = life_sight(now)
     if seen == "blind": return "can't see hands"
@@ -1998,12 +2105,36 @@ def life_gates(now):
     if seen == "hand" or now - S.hand_at < HAND_CLEAR_S: return "a hand is in view"
     return ""
 
+def appy_own_gate(now):
+    """Why a move of Appy's own idea (appy_own) may not start now, or ''. Appy never moves the arm near Tudor's
+    hands: as with his own moves, not with a hand in view, nor blind, nor in the hush after the controls; and only
+    while life runs (life_tick is what stops it when a hand comes, so without it nothing would). Never while he
+    holds something (a dance or a mock opens the gripper), while a pick waits for Tudor's yes (Appy's joke must
+    not answer it), from a pose a person put him in (life_placed, off the perch: it stays set), while follow is on
+    (Tudor drives him by hand), or down at rest after Tudor told him to rest (his rest wins)."""
+    if LIFE is None or life_mode() == "off": return "life is off, so no hand check would stop it"
+    if S.life_why == "life crashed": return "life crashed, so no hand check would stop it"
+    if S.follow: return "follow is on"
+    if S.held: return "holding something"
+    if S.voice_ask: return "waiting for yes"
+    pose = life_pose()
+    if LIFE.resting(pose): return "resting: you told him to rest"
+    if S.life_placed and pose == "other": return "he's been put somewhere by hand"
+    return life_near(now)
+
+def life_place():
+    """Where Tudor is, as Appy last said (POST /appy/presence); "unknown" when it never did or that is stale."""
+    body, at = APPY.presence()
+    if not body or at is None or APPY.clock() - at > appy_link.PRESENCE_STALE_S: return "unknown"
+    return body.get("place") or "unknown"
+
 def life_ctx(why=None):
-    """What Life needs to know now: may he move on his own (the gates), and where the arm is."""
+    """What Life needs to know now: may he move on his own (the gates), where the arm is, where Tudor is, and
+    whether Appy's focus mode means calm."""
     if why is None: why = life_gates(time.time())
-    return life.Ctx(mode=life_mode(), can_move=not why, pose=life_pose(), quiet=life_quiet(),
+    return life.Ctx(mode=life_mode(), can_move=not why, hand=why == "a hand is in view", pose=life_pose(), quiet=life_quiet(),
                     idle_every=life_setting("idle_every", 120.0, 30.0, 600.0), placed=S.life_placed,
-                    chatty=life_chatty())
+                    chatty=life_chatty(), place=life_place(), calm=APPY.alive() and APPY.mode == "focus")
 
 def life_hands(mode):
     """Keep the hand tracker looking, at LIFE_HAND_HZ, while life is on, there is a camera and he could move
@@ -2037,7 +2168,14 @@ def life_halt(msg):
 def life_start(b):
     if b.kind != "gesture":     # a pose change of his own (his gestures end where they began)
         S.life_placed = False; S.voice_undo.clear()     # "undo" must not jump back to a pose from before it
-    S.voice_task = S.life_task = asyncio.create_task(life_run(b)); S.life_move = True
+    S.voice_task = S.life_task = life_task(life_run(b), b); S.life_move = True
+
+def life_task(coro, b):
+    """b's task. One with a report for Appy reports once however it ends (R3): life_seq sends it, but a task
+    cancelled before it first ran (a STOP in the same loop turn) never gets there, so its done-callback does."""
+    t = asyncio.create_task(coro)
+    if b.report: t.add_done_callback(lambda _: life_report(b, False))     # (a no-op once life_seq has reported)
+    return t
 
 async def life_run(b):
     """One move of his own, as S.voice_task. A gesture is handed to voice_gesture (its checks, its plan);
@@ -2049,6 +2187,11 @@ async def life_run(b):
             if ok: S.life_task = S.voice_task              # the gesture runs on as his own
             log(f"Life: {r} ({b.why})", "info" if ok else "warn")
             return
+        if b.kind == "seq":
+            out = await life_seq(b)
+            log(f"Life: {out.text} ({b.why})", "info" if out.ok else "warn")
+            if out.ok: await broadcast(S.tool)
+            return out
         if b.kind == "settle":
             r, ok = await voice_gesture("yawn", size=b.size, tempo=b.tempo, frames=b.frames, by_life=True)
             if ok:
@@ -2065,6 +2208,98 @@ async def life_run(b):
         else: log(f"Life: stopped before he {what}", "warn")
     finally:
         if S.voice_task is me: S.life_move = False
+
+def life_report(b, ok):
+    """Tell Appy how a behaviour aimed at it went (b.report, from life.py): one "report" event, when it has ended.
+    Cut short (a hand, STOP, anything that cancelled it), it says so. Only the first call for b sends it."""
+    r = b.report
+    if not r or b.reported: return
+    b.reported = True
+    did = r.get("did", "") if ok else f"{r.get('did', '')}, but was stopped partway"
+    APPY.push("report", did=did, why=r.get("why", ""), at=r.get("at", "appy"),
+              mood=LIFE.mood_brief() if LIFE is not None else None, ok=bool(ok), interrupted=not ok,
+              **({"refused": True} if r.get("refused") else {}))
+
+async def life_seq(b):
+    """life_seq_steps(b), and then its report for Appy (R3: here, once, however it ends: a cancel in the rise or
+    the look arrives as CancelledError, reported and re-raised). A refusal of Appy's order (report "refused")
+    that played out is not a success for Appy's job: Outcome("refused: <did>", False) (R2)."""
+    try: out = await life_seq_steps(b)
+    except asyncio.CancelledError:
+        life_report(b, False); raise
+    life_report(b, out.ok)
+    if out.ok and b.report and b.report.get("refused"): return Outcome(f"refused: {b.report.get('did', '')}", False)
+    return out
+
+async def life_seq_steps(b):
+    """A "seq": up off the desk first if he is down, the look toward b.spot (turn_back: from the perch, aimed
+    away from Appy), then b.names one by one, each jittered on its own; with b.look_last the look comes
+    before the last name. He stays facing the spot. Runs as the voice task; as his own move (S.life_task)
+    each gesture is his own too, so a hand stops it. Outcome(text, ok), not ok when cut short."""
+    me = asyncio.current_task(); mine = S.life_task is me
+    done = []
+    def short(why): return Outcome(why + (f" (after he {' and '.join(done)})" if done else ""), False)
+    def held():                 # between two steps (no move of his own running), what life_tick would stop him for
+        why = gesture_check()   # and what cancels any voice task: Live off, a pick, ..., the last page gone (in the
+        if why: return why      # gap after a gesture voice_cancel() finds only the finished one to cancel)
+        if not S.clients: return "no page is open"
+        if not mine: return ""
+        now = time.time()
+        if now - S.hand_at < HAND_CLEAR_S: S.life_resume = True; return "a hand came close"
+        return "you touched the controls" if now - S.manual_at < LIFE_HUSH_S else ""
+    why = gesture_check()
+    if why: return Outcome(f"didn't move: {why}", False)
+    if life_pose() == "rest" or low_over_rest():
+        try: up = await rise()
+        except asyncio.CancelledError:      # as turn_to: held unless the target is no longer one of rise()'s
+            ups = [wp + [90.0] for wp in rest_approach(rest_servos()[0])] + [perch_servos()]
+            if any(max(abs(a - b) for a, b in zip(S.tgt[:5], u)) < 1e-6 for u in ups): hold_here()
+            raise
+        if not up: return short("stopped getting up")
+        done.append("got up")
+    turn = "turn_back" in b.names
+
+    async def face():
+        if turn:                                # turn_back swings from the perch
+            if life_pose() == "perch": return ""
+            dest, what = perch_servos(), ""
+        elif not b.spot: return ""
+        else: dest, what = spot_servos(b.spot, b.away), f"looked {'away from' if b.away else 'toward'} {SPOT_WORDS.get(b.spot, b.spot)}"
+        if dest is None or not look_clear(dest):
+            log(f"Life: skipped {'turning back to the perch' if turn else f'the look toward {b.spot!r}'}"
+                " (not saved, past a joint limit, or too near the table)", "info")
+            return ""
+        why = held()
+        if why: return why
+        if not await (turn_to(dest) if turn else look(b.spot, b.away)): return "stopped while turning"
+        if what: done.append(what)
+        return ""
+
+    rng = LIFE.rng if LIFE is not None else random
+    async def gesture(name):
+        why = held()
+        if why: return why
+        frames = gestures.vary((name,), rng)
+        if name == "turn_back": frames = gestures.facing(frames, away_sign())
+        r, ok = await voice_gesture(name, size=b.size, tempo=b.tempo, frames=frames, by_life=mine)
+        if not ok: return r
+        g = S.voice_task
+        if mine: S.life_task = g                # the gesture runs as his own: a hand stops it
+        await asyncio.wait([g])
+        if g.cancelled() or not S.live or S.gesture_last.startswith("stopped"): return f"stopped while trying to {gestures.VERB[name]}"
+        if S.voice_task is not g: return "something else started"
+        S.voice_task = me
+        if mine: S.life_task = me; S.life_move = True
+        done.append(gestures.DONE[name])
+        return ""
+
+    names = list(b.names); last = names.pop() if b.look_last and names else None
+    for step in ([] if b.look_last else [face]) + [lambda n=n: gesture(n) for n in names] \
+            + ([face] if b.look_last else []) + ([lambda: gesture(last)] if last else []):
+        why = await step()
+        if why: return short(why)
+    if mine: S.life_placed = False              # a pose he got to himself
+    return Outcome(b.report["did"] if b.report and b.report.get("did") else " and ".join(done) or "kept still", True)
 
 def life_tick(now):
     """Every 10th control-loop tick: the hand check, the gates, and Life's next move."""
@@ -2085,7 +2320,11 @@ def life_tick(now):
     if S.life_resume and not why:
         S.life_resume = False
         if life_pose() == "other": return life_start(life.Behaviour("back", why="the hand has gone"))
+    if HEAR is not None and HEAR.s["dry_run"]:
+        LIFE.drop_place()           # dry run: nothing Appy causes moves him, no place reaction either (idle moves go on)
+    greeted = LIFE.mood.greeted
     b = LIFE.step(life_ctx(why))
+    if LIFE.mood.greeted != greeted: life_save()       # a place greeting: a restart the same day won't greet again
     if b is not None and not why: life_start(b)
 
 def life_tick_safe(now):
@@ -2104,13 +2343,68 @@ def life_save():
     try: tmp.write_text(json.dumps(LIFE.mood.dump())); os.replace(tmp, LIFE_PATH)
     except (OSError, ValueError) as e: log(f"Life: could not save the mood: {e}", "err")
 
-async def life_react(reaction):
+FED_PAIR_S = 30.0       # Appy's relay of what DUMMY's ear heard comes after a model turn (or before the ear)
+
+def life_feeds(cmd, by):
+    """Whether this hearing of cmd feeds the mood: by "ear" (DUMMY's own, passed to Appy in banter) or "relay" (Appy's
+    tudor_asked). One "good boy" heard by both counts once, in either order: a hearing that feeds leaves a stamp,
+    and the other's hearing within FED_PAIR_S uses one up and feeds nothing. Paired one to one, so the hearings
+    count, not the window: "good boy" said twice and heard by both ears is two lifts, however close together."""
+    now = time.time(); other = "relay" if by == "ear" else "ear"
+    for k in ((by, cmd), (other, cmd)):
+        S.life_fed[k] = [t for t in S.life_fed.get(k, ()) if now - t <= FED_PAIR_S]
+    if S.life_fed[(other, cmd)]:
+        S.life_fed[(other, cmd)].pop(0); return False
+    S.life_fed[(by, cmd)].append(now); return True
+
+async def life_react(reaction, intent=None):
     """A spoken reaction through Life: it feeds the mood and picks the variant, size and tempo. Down at
-    the rest pose, or low over it where a STOP left a rise or settle (life on), he gets up first."""
-    b = LIFE.react(reaction, life_ctx()); life_save()
+    the rest pose, or low over it where a STOP left a rise or settle (life on), he gets up first. intent: Appy's,
+    when Appy sent it (None: his own ear). Appy relaying what DUMMY's ear already fed the mood with (in banter)
+    doesn't feed it again (life_feeds); Appy's own order may come back as a "seq" with attitude."""
+    feed = life_feeds(reaction, "relay") if intent == "tudor_asked" and reaction in life.FEEDS else True
+    b = LIFE.react(reaction, life_ctx(), intent=intent or "tudor_asked", feed=feed); life_save()
     S.life_placed = False               # spoken to: Dozing may settle again later, wherever he is
+    if b.kind == "seq": return life_answer(b)
     if life_mode() != "off" and (life_pose() == "rest" or low_over_rest()): return life_rise_and(b)
     return await voice_gesture(b.names[0], spoken=True, size=b.size, tempo=b.tempo, frames=b.frames)
+
+def life_answer(b):
+    """Appy's own order answered with attitude (Life.react's "seq"): life_seq as the voice task, so appy_watch
+    reports its Outcome (voice_act then has life_tick watch it for hands, as his own moves). Checked first, as
+    voice_gesture checks: never over a relax fold or another gesture, never while the arm is still moving; his own
+    move gives way (held where it is)."""
+    def no(text): S.gesture_last = text; return text, False
+    why = gesture_check()
+    if why: return no(f"didn't answer: {why}")
+    mine = life_owns()
+    if S.voice_task and not S.voice_task.done() and not mine: return no("didn't answer: busy")
+    if not mine and max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) > 1.0: return no("didn't answer: the arm is still moving")
+    voice_cancel()                      # (his own move is held where it is)
+    S.voice_undo.clear()                # "undo" must not jump back to a pose from before the look
+    S.voice_task = life_task(life_seq(b), b)
+    S.gesture_last = "answering Appy"
+    return S.gesture_last, True
+
+async def life_presence(body):
+    """APPY_ON_PRESENCE: where Tudor is reaches Life, which keeps a place event for its next step (life_tick)."""
+    if LIFE is not None: LIFE.presence(body)
+
+async def life_appy_said(text, intent, m):
+    """APPY_ON_UNMATCHED: Appy's dig, praise or line about him (never an order, whatever it says). Life decides the
+    answer; it moves only as a move of his own, through life_gates(): with a gate closed it is dropped, not queued."""
+    if LIFE is None or intent not in APPY_TALK_INTENTS: return None
+    why = "life crashed" if S.life_why == "life crashed" else life_gates(time.time())   # no move of his own then
+    b = LIFE.appy(intent, life_ctx(why)); life_save()       # the mood hears it, dry run or not
+    if HEAR is not None and HEAR.s["dry_run"]:               # Tudor testing the link: nothing moves, as for orders
+        log(f'Appy ({intent}): "{text}" -> not done: dry run')
+        return "not done: DUMMY's voice is in dry run (his voice settings)", False
+    if b is not None and not why:
+        life_start(b)
+        r = b.report["did"] if b.report else b.why
+    else: r = f"noted (grudge now {LIFE.mood.grudge_now():.2f})"
+    log(f'Appy ({intent}): "{text}" -> {r}')
+    return r, True
 
 def life_rise_and(b):
     """Start rise() and then the reaction, as one S.voice_task (STOP or manual control cancels the lot).
@@ -2144,6 +2438,7 @@ async def life_rise_then(b):
         log(f"Voice: got up and {r}" if ok else f"Voice: got up, but {r}", "ok" if ok else "warn")
         if not ok: return Outcome(f"got up, but {r}", False)
         g = S.voice_task
+        if S.life_task is asyncio.current_task(): S.life_task = g       # Appy's own order: its gesture is watched too
         if g is not None and g is not asyncio.current_task(): await asyncio.wait([g])
         if g is not None and g.cancelled() or not S.live:
             return Outcome(f"got up, but was stopped before he could {gestures.VERB[b.names[0]]}", False)
@@ -2423,11 +2718,12 @@ APPY_POLL_MAX_S = 5.0
 APPY_HOSTS = ("127.0.0.1", "::1")      # Appy runs on this computer; the tablet has the page, not this
 _APPY_BG = set()
 # async (text, intent, match) -> (result, ok) or None: a phrase from Appy that isn't a command, with an
-# intent other than "tudor_asked" ("appy_tease", "appy_praise", ...). None: answered as unknown.
+# intent other than "tudor_asked" ("appy_tease", "appy_praise", "appy_about", ...). None: answered as before.
+# Set at boot to life_appy_said when life is on (voice_boot), as APPY_ON_PRESENCE to life_presence.
 APPY_ON_UNMATCHED = None
 # async (body) -> None: where Tudor is, from Appy's cameras (POST /appy/presence). None: only stored.
 APPY_ON_PRESENCE = None
-APPY_TALK_INTENTS = ("appy_tease", "appy_praise")   # Appy's own words about DUMMY: never acted on as orders
+APPY_TALK_INTENTS = ("appy_tease", "appy_praise", "appy_about")   # Appy's own words about DUMMY: never orders
 APPY_OWN_CMDS = tuple(GESTURE_FOR) + ("trick",)   # Appy's own orders: the spoken reactions (gestures) only
 
 def appy_bg(coro):
@@ -2454,7 +2750,8 @@ def appy_state():
             "life_mode": life_mode(), "pose": pose, "own_move": own, "life_chatty": life_chatty(),
             "held": (S.held["name"] or "something") if S.held else None,
             "voice_mode": HEAR.s["mode"] if HEAR is not None else "unavailable",
-            "appy_mode": APPY.mode, "seq": APPY.seq}
+            "appy_mode": APPY.mode, "seq": APPY.seq,
+            "talk_intents": list(APPY_TALK_INTENTS)}     # Appy's words he takes as talk, never as orders
 
 def _appy_json(d, status=200): return web.json_response(d, status=status, headers={"Cache-Control": "no-store"})
 
@@ -2473,14 +2770,16 @@ async def appy_watch(jid, ev, tasks, before_pick):
     if more: await asyncio.wait(more)
     line, lvl = APPY.outcome(jid)
     cancelled = any(t.cancelled() for t in tasks + more)
+    raised = next((t.exception() for t in tasks + more if t.done() and not t.cancelled() and t.exception() is not None), None)
     out = next((t.result() for t in tasks if t.done() and not t.cancelled() and t.exception() is None
                 and isinstance(t.result(), Outcome)), None)      # a rise then a reaction says how it ended
-    ok = not cancelled and ev.get("ok", True) and lvl != "err" and (out is None or out.ok)
+    ok = not cancelled and raised is None and ev.get("ok", True) and lvl != "err" and (out is None or out.ok)
     cmd = ev.get("cmd")
     if cmd in ("pick", "bring"): ok = ok and S.held is not None
     if cmd in ("put_down", "put_back"): ok = ok and S.held is None
     if cmd == "relax": ok = ok and (S.limp & 0x0F) == 0x0F
-    text = "stopped before it finished" if cancelled else out.text if out else line or ev.get("result") or S.gesture_last
+    text = "stopped before it finished" if cancelled else f"failed: {type(raised).__name__}: {raised}" if raised is not None \
+        else out.text if out else line or ev.get("result") or S.gesture_last
     APPY.finish(jid, ok, text, held=(S.held["name"] or "something") if S.held else None)
 
 async def appy_say(req):
@@ -2490,22 +2789,29 @@ async def appy_say(req):
     if not _appy_local(req): return _appy_json({"ok": False, "result": "Appy only, from this computer"}, 403)
     b = await _appy_body(req)
     text = str(b.get("text", ""))[:300]; need_wake = bool(b.get("need_wake"))
-    intent = str(b.get("intent") or "tudor_asked")[:40]
+    intent = b.get("intent")
+    if intent is not None and not isinstance(intent, str):      # (0 or false: not something Appy meant, nor Tudor)
+        return _appy_json({"ok": False, "kind": "error", "id": None, "pending": False, "result": "intent must be a string"}, 400)
+    intent = (intent or "tudor_asked")[:40]                     # none, null or "": Tudor's request relayed
+    try: (text + intent).encode("utf-8")
+    except UnicodeEncodeError:                                  # a lone surrogate: turned away before anything starts
+        return _appy_json({"ok": False, "kind": "error", "id": None, "pending": False, "result": "text and intent must be valid Unicode"}, 400)
     if HEAR is None: return _appy_json({"ok": False, "kind": "error", "result": "DUMMY's voice module didn't load"})
     m = HEAR.matcher.match(text, need_wake=need_wake)
     base = {"kind": m["kind"], "cmd": m.get("cmd"), "id": None, "pending": False}
     if m["kind"] == "command" and m.get("cmd") != "stop" and (
-            intent in APPY_TALK_INTENTS or (intent == "appy_own" and m.get("cmd") not in APPY_OWN_CMDS)):
+            intent != "tudor_asked" and (intent != "appy_own" or m.get("cmd") not in APPY_OWN_CMDS)):
         # a dig or a compliment is talk, never an order ("he could pick up the pliers if he weren't
-        # such a puppy"); Appy's own orders are gestures only, never a pick, a carry or a move
+        # such a puppy"); Appy's own orders are gestures only, never a pick, a carry or a move. Fail-closed:
+        # an intent it doesn't know (a typo, a newer Appy) is talk too, never Tudor's order
         m = {**m, "kind": "unknown", "cmd": None, "refused_cmd": m.get("cmd")}
-        if APPY_ON_UNMATCHED is None:
-            return _appy_json({**base, "ok": False, "result": "not an order: Appy's own words"
-                               + (" (Appy may only ask for gestures)" if intent == "appy_own" else "")})
     if m["kind"] != "command" and intent != "tudor_asked" and APPY_ON_UNMATCHED is not None:
         # not a command, but Appy meant something by it (a tease, praise): DUMMY's personality answers
         r = await APPY_ON_UNMATCHED(text, intent, m)
         if r is not None: return _appy_json({**base, "ok": bool(r[1]), "result": r[0]})
+    if m.get("refused_cmd"):
+        return _appy_json({**base, "ok": False, "result": "not an order: Appy's own words"
+                           + (" (Appy may only ask for gestures)" if intent == "appy_own" else "")})
     if m["kind"] != "command":
         why = {"nowake": "not for DUMMY (his name wasn't said)", "wake": "only his name", "empty": "nothing to do"}.get(
             m["kind"], "DUMMY doesn't know that command" + (f" ({m['hint']})" if m.get("hint") else ""))
@@ -2622,10 +2928,13 @@ async def appy_presence(req):
     b = await _appy_body(req)
     if b.get("place") not in appy_link.PLACES:
         return _appy_json({"ok": False, "result": f"place must be one of {', '.join(appy_link.PLACES)}"}, 400)
-    away = b.get("away_s")
-    body = {"place": b["place"], "first_today": bool(b.get("first_today")),
-            "away_s": float(away) if isinstance(away, (int, float)) else None,
-            "t": float(b["t"]) if isinstance(b.get("t"), (int, float)) else time.time()}
+    def num(v):                 # a finite float, or None (not a number, NaN, inf, or an integer too big for a float)
+        try: v = float(v) if isinstance(v, (int, float)) else None
+        except OverflowError: return None
+        return v if v is not None and math.isfinite(v) else None
+    t = num(b.get("t"))
+    body = {"place": b["place"], "first_today": bool(b.get("first_today")), "away_s": num(b.get("away_s")),
+            "t": time.time() if t is None else t}
     APPY.set_presence(body)
     if APPY_ON_PRESENCE is not None:
         try: await APPY_ON_PRESENCE(body)
