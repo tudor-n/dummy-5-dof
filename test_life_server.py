@@ -1780,13 +1780,15 @@ def test_appy_about_with_a_command_phrase_is_never_an_order():
         undo = _planned(plans)
         try:
             r = await _appy(sv.appy_say, {"text": "Dummy could pick up the pliers", "intent": "appy_about"})
-            assert r["cmd"] == "pick" and r["ok"] and r["result"] == "tilted his head at you", r     # talk: a tilt
+            answers = {did: names for names, did, _ in life.ANSWERS["appy_about"]}
+            assert r["cmd"] == "pick" and r["ok"] and r["result"] in answers, r       # talk: a tilt (one of his)
+            did = answers[r["result"]]
             await asyncio.wait([S.life_task], timeout=30)
             r = await _appy(sv.appy_say, {"text": "Dummy could pick up the pliers if he tried", "intent": "appy_about"})
             assert r["ok"] and r["result"].startswith("noted") and _idle(), r      # within its minute: nothing
             await asyncio.sleep(0.3)
         finally: undo()
-        assert [n for n, _, _ in plans] == ["huh"] and S.pick_task is None and S.held is None, plans
+        assert [n for n, _, _ in plans] == list(did) and S.pick_task is None and S.held is None, plans
         r = await _appy(sv.appy_say, {"text": "Dummy, up 5 cm", "intent": "appy_own"})
         assert not r["ok"] and "gestures" in r["result"], r                        # Appy's own move order: as before
     _hooked(go, life_mode="dozing", idle_every=600.0)
