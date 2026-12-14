@@ -204,6 +204,29 @@ def test_dozing_never_settles_a_pose_you_placed_but_does_from_the_perch():
     L = life(); L.touch(); t[0] += 121                                          # a pose life itself left him in
     b = L.step(ctx(mode="dozing", pose="other", placed=False)); assert b is not None and b.kind == "settle"
 
+def test_left_facing_a_spot_his_next_move_takes_him_back_to_the_perch():
+    """A seq leaves him facing its spot ("until the next behaviour or settling"): when his next move comes due
+    there, it is the way back to the perch. Never from a pose a person placed, never while held still; in Appy's
+    focus and quiet hours too (easing back isn't seeking attention)."""
+    def first(c, secs=400):
+        for _ in range(secs):
+            t[0] += 1; b = L.step(c)
+            if b is not None: return b
+    for mode in ("awake", "dozing"):
+        for calm in ({}, dict(calm=True), dict(quiet=(10, 13))):              # (11:00 is in 10-13)
+            L = life(); L.touch()
+            b = first(ctx(mode=mode, pose="other", placed=False, idle_every=30.0, **calm))
+            assert b is not None and b.kind == "back", (mode, calm, b)
+    L = life(); L.touch(); kinds = set()
+    for _ in range(600):
+        t[0] += 1; b = L.step(ctx(pose="other", placed=True, idle_every=30.0))
+        if b is not None: kinds.add(b.kind)
+    assert kinds == {"gesture"}, kinds                                          # placed there: idles from there
+    L = life(); L.touch()
+    assert first(ctx(pose="other", placed=False, idle_every=30.0, can_move=False), 600) is None
+    L = life(); L.touch()
+    assert first(ctx(pose="perch", idle_every=30.0)).kind == "gesture"         # at the perch: an idle move
+
 # ------------------------------------------------------------------------------- chatty test mode
 
 def _gaps(L, c, secs=3600):
@@ -248,6 +271,314 @@ def test_chatty_settles_and_reacts_exactly_like_normal():
         x, y = a.react(r, ctx()), b.react(r, ctx(chatty=True))
         assert (x.names, x.frames, x.size, x.tempo) == (y.names, y.frames, y.size, y.tempo), r
 
+
+# ------------------------------------------------------------------------------- place reactions (Part B)
+
+from life import PLACE_WAIT_S, HAND_HOLD_S, CALM_SIZE
+
+def _arrive(L, place="doorway", first=True, away=40000.0):
+    if not first and away is None and L._place is None:      # a plain move needs a baseline before it
+        L.presence({"place": "doorway" if place != "doorway" else "desk", "first_today": False, "away_s": None, "t": t[0]})
+    L.presence({"place": place, "first_today": first, "away_s": away, "t": t[0]})
+
+def _dz(**kw):
+    return ctx(mode="dozing", **kw)
+
+def test_first_arrival_of_the_day_is_a_big_greeting_toward_the_door():
+    L = life(); _arrive(L)
+    b = L.step(_dz(place="doorway"))
+    assert b.kind == "seq" and b.spot == "door" and b.names[0] == "wave" and "perk" in b.names
+    assert L.mood.greeted == "2026-01-01"
+    L2 = life(); L2.mood.greeted = "2026-01-01"; _arrive(L2, "desk", False, 3600.0)
+    assert b.size > L2.step(_dz(place="desk")).size
+
+def test_a_later_long_absence_gets_a_wave_and_a_bounce():
+    L = life(); L.mood.greeted = "2026-01-01"; _arrive(L, "desk", False, 3600.0)
+    b = L.step(_dz(place="desk")); assert b.names == ("wave", "perk") and b.spot == "desk"
+    L = life(); L.mood.greeted = "2026-01-01"; _arrive(L, "workbench", False, 3600.0)
+    assert L.step(_dz(place="workbench")).spot == "bench"
+    L = life(); L.mood.greeted = "2026-01-01"; _arrive(L, "doorway", False, 3600.0)
+    assert L.step(_dz(place="doorway")).spot == "door"
+
+def test_a_short_return_on_a_greeted_day_is_no_event():
+    L = life(); L.mood.greeted = "2026-01-01"; _arrive(L, "doorway", False, 100.0)
+    assert L.step(_dz(place="doorway")) is None
+
+def test_the_same_place_again_is_no_event():
+    L = life(); L.mood.greeted = "2026-01-01"; _arrive(L, "desk", False, 3600.0)
+    assert L.step(_dz(place="desk")).kind == "seq"
+    L.presence({"place": "desk", "first_today": False, "away_s": None, "t": t[0]})
+    b = L.step(_dz(place="desk")); assert b is None or b.kind != "seq"
+
+def test_settling_at_the_desk_looks_and_waves_small():
+    L = life(); _arrive(L, "corner", False, None); L.step(_dz(place="corner"))
+    _arrive(L, "desk", False, None)
+    b = L.step(_dz(place="desk"))
+    assert b.spot == "desk" and b.names == ("wave",) and b.size <= 0.8 * L.mood.size_mult((23, 8)) + 1e-9
+
+def test_the_bench_is_exciting_unless_appy_is_in_focus():
+    L = life(); _arrive(L, "workbench", False, None)
+    b = L.step(ctx(place="workbench", pose="perch"))
+    assert b.spot == "bench" and b.names == ("dance",)       # noon: energy > 0.6
+    L = life(hour=2); _arrive(L, "workbench", False, None)
+    assert L.step(ctx(place="workbench")).names == ("perk",)
+    L = life(); _arrive(L, "workbench", False, None)
+    b = L.step(ctx(place="workbench", calm=True)); assert b.spot == "bench" and b.names == () and b.kind == "seq"
+
+def test_the_corner_gets_a_glance_and_nothing_at_rest():
+    L = life(); _arrive(L, "corner", False, None)
+    b = L.step(ctx(place="corner")); assert b.names == ("glance",) and b.spot == ""
+    L = life(); _arrive(L, "corner", False, None)
+    assert L.step(_dz(place="corner", pose="rest")) is None
+
+def test_going_out_droops_if_he_likes_tudor_then_dozing_settles():
+    L = life(); L.mood.score = 0.5; _arrive(L, "out", False, None)
+    b = L.step(_dz(place="out")); assert b.names == ("sad",) and b.size <= 0.5 * L.mood.size_mult((23, 8)) + 1e-9
+    t[0] += 1; b = L.step(_dz(place="out")); assert b.kind == "settle"
+    L = life(); L.mood.score = -0.5; _arrive(L, "out", False, None)
+    b = L.step(_dz(place="out")); assert b is None or b.kind != "seq"
+    L = life(); L.mood.score = 0.5; _arrive(L, "out", False, None)
+    assert L.step(_dz(place="out", pose="rest")) is None
+
+def test_out_means_low_energy_in_awake():
+    m = mood(hour=11); assert m.energy((23, 8)) > 0.3 and m.energy((23, 8), out=True) <= 0.3
+    assert mood(hour=2).energy((23, 8), out=True) == mood(hour=2).energy((23, 8))
+
+def test_a_pending_greeting_waits_10s_for_the_hand_then_is_dropped():
+    L = life(); _arrive(L)
+    t[0] += 9; assert L.step(_dz(can_move=False, hand=True, place="doorway")) is None
+    assert L.step(_dz(place="doorway")).kind == "seq"
+    L = life(); _arrive(L)
+    t[0] += PLACE_WAIT_S + HAND_HOLD_S + 1; assert L.step(_dz(can_move=False, hand=True, place="doorway")) is None
+    assert L.step(_dz(place="doorway")) is None
+
+def test_a_pending_greeting_waits_only_for_a_hand_any_other_closed_gate_drops_it():
+    L = life(); _arrive(L)
+    assert L.step(_dz(can_move=False, place="doorway")) is None        # busy, the controls, blind...: dropped
+    t[0] += 1; assert L.step(_dz(place="doorway")) is None
+    assert L.mood.greeted == ""                                          # not greeted: the next arrival may
+
+def test_a_pose_a_person_placed_gets_no_place_reaction():
+    L = life(); _arrive(L)
+    assert L.step(_dz(place="doorway", pose="other", placed=True)) is None
+    t[0] += 1; assert L.step(_dz(place="doorway")) is None              # dropped, not kept for later
+    assert L.mood.greeted == ""
+    L = life(); _arrive(L, "workbench", False, None)
+    assert L.step(_dz(place="workbench", pose="other", placed=True)) is None
+    L = life(); _arrive(L)                                               # placed at the perch: he may still greet
+    assert L.step(_dz(place="doorway", pose="perch", placed=True)).kind == "seq"
+    L = life(); _arrive(L)                                               # a pose he got to himself: he may
+    assert L.step(_dz(place="doorway", pose="other", placed=False)).kind == "seq"
+
+def test_a_newer_place_event_replaces_a_pending_one():
+    L = life(); _arrive(L, "corner", False, None); _arrive(L, "workbench", False, None)
+    assert L.step(ctx(place="workbench")).spot == "bench"
+
+def test_quiet_hours_and_focus_make_place_reactions_small():
+    for kw, hr in ((dict(calm=True), 11), ({}, 2)):
+        L = life(hour=hr); _arrive(L)
+        b = L.step(_dz(place="doorway", **kw)); assert b.size <= CALM_SIZE * L.mood.size_mult((23, 8)) * 1.15 + 1e-9
+    L = life(); _arrive(L, "desk", False, None)
+    assert L.step(_dz(place="desk", calm=True)).size <= CALM_SIZE * 0.7 * L.mood.size_mult((23, 8)) + 1e-9
+
+def test_mode_off_has_no_place_reactions():
+    L = life(); _arrive(L)
+    assert L.step(ctx(mode="off")) is None
+    assert L.step(_dz(place="doorway")) is None
+
+def test_seq_with_no_names_is_shaped_without_crashing():
+    b = life()._shaped("seq", (), ctx(), "x"); assert b.names == () and b.frames == []
+
+
+# ------------------------------------------------------------------------------- Appy's intents (Part C)
+
+from life import APPY_REACT_GAP_S, APPY_ABOUT_GAP_S
+
+def _asks(L, n=1):
+    for _ in range(n): L.mood.feed("appy_tease")
+
+def test_a_tease_raises_the_grudge_and_he_answers_at_appy():
+    L = life(); b = L.appy("appy_tease", ctx())
+    assert L.mood.grudge_now() > 0 and L.mood.score_now() == 0.0
+    assert b.kind == "seq" and b.spot == "appy" and b.names in (("turn_back",), ("shake",), ("mock",))
+    assert b.away == (b.names == ("turn_back",))
+    assert b.report["at"] == "appy" and b.report["did"] and b.report["why"]
+    assert L.appy("appy_tease", ctx(mode="off")) is None
+
+def test_one_reaction_per_minute_at_appy_but_the_grudge_still_rises():
+    L = life(); assert L.appy("appy_tease", ctx())
+    g = L.mood.grudge_now()
+    t[0] += APPY_REACT_GAP_S - 1
+    assert L.appy("appy_tease", ctx()) is None and L.mood.grudge_now() > g * 0.99 and L.mood.grudge_now() > g - 0.05
+    t[0] += 2; assert L.appy("appy_tease", ctx()) is not None
+
+def test_no_comebacks_in_focus_or_quiet_hours():
+    L = life(); assert L.appy("appy_tease", ctx(calm=True)) is None and L.mood.grudge_now() > 0
+    assert L.appy("appy_tease", ctx(quiet=(0, 23))) is None
+    assert L.appy("appy_praise", ctx(calm=True)) is None
+    assert L.appy("appy_tease", ctx()) is not None            # the cooldown was never started
+
+def test_a_tease_at_rest_in_quiet_hours_only_raises_the_grudge():
+    L = life(hour=2); b = L.appy("appy_tease", ctx(pose="rest"))
+    assert b is None and L.mood.grudge_now() > 0
+
+def test_appy_praise_lowers_the_grudge_with_a_bounce_at_appy():
+    L = life(); _asks(L, 2); g = L.mood.grudge_now()
+    b = L.appy("appy_praise", ctx())
+    assert L.mood.grudge_now() < g and b.kind == "seq" and b.spot == "appy" and b.names == ("perk",)
+    assert b.report == {"did": "gave you a pleased little bounce", "why": b.report["why"], "at": "appy"}
+
+def _own(grudge_feeds, **kw):
+    L = life(); _asks(L, grudge_feeds)
+    return L, L.react("yes", ctx(**kw), intent="appy_own")
+
+def test_appy_own_order_attitude_follows_the_grudge():
+    L, b = _own(0)                                            # < 0.3: a tilt first
+    assert b.kind == "seq" and b.spot == "appy" and b.names == ("huh", "nod") and not b.look_last
+    assert b.report["at"] == "appy"
+    L, b = _own(2)                                            # 0.3 .. 0.6: done, then a shake at Appy
+    assert 0.3 <= L.mood.grudge_now() < 0.6
+    assert b.names == ("nod", "shake") and b.spot == "appy" and b.look_last and b.report["did"]
+    _, plain = _own(2, mode="off"); assert plain.kind == "gesture"
+    L2 = life(); L2.mood.feed("command"); base = L2.react("yes", ctx())
+    assert abs(b.tempo - 0.7 * base.tempo) < 1e-9
+    L, b = _own(4)                                            # >= 0.6: refused
+    assert L.mood.grudge_now() >= 0.6 and b.kind == "seq" and b.spot == "appy"
+    assert b.names in (("shake",), ("mock",)) and b.report["did"].startswith("refused")
+    assert b.report.get("refused") is True                    # the server reads this, not the words
+    assert b.report["did"] == {"shake": "refused and shook his head at you", "mock": "refused and mocked you"}[b.names[0]]
+    L, b = _own(2); assert "refused" not in b.report          # done with attitude: not a refusal
+    L, b = _own(0); assert "refused" not in b.report
+    for seed in range(20):                                    # either refusal, its own words
+        L, b = _own(4); L.rng = random.Random(seed); L._appy_at = None
+        b = L.react("hello", ctx(), intent="appy_own")
+        assert b.report["refused"] and b.report["did"] in ("refused and shook his head at you", "refused and mocked you"), b.report
+
+def test_appy_own_order_is_plain_in_focus():
+    for g in (0, 2, 4):
+        L, b = _own(g, calm=True)
+        assert b.kind == "gesture" and b.names == ("nod",) and b.report is None and not b.spot
+    L = life(); _asks(L, 4); L.appy("appy_tease", ctx())
+    b = L.react("yes", ctx(), intent="appy_own"); assert b.kind == "gesture"    # inside the cooldown
+
+def test_appy_own_order_is_plain_in_quiet_hours_and_starts_no_cooldown():
+    L = life(); _asks(L, 4); b = L.react("yes", ctx(quiet=(0, 23)), intent="appy_own")
+    assert b.kind == "gesture" and b.names == ("nod",) and b.report is None and not b.spot
+    assert L.appy("appy_tease", ctx()) is not None            # no cooldown was started
+
+def test_tudor_asked_is_unchanged():
+    L = life(); _asks(L, 4); a = L.react("praise", ctx())
+    L = life(); _asks(L, 4); b = L.react("praise", ctx(), intent="tudor_asked")
+    assert a == b and a.kind == "gesture" and a.report is None and not a.spot
+
+def test_feed_false_moves_without_feeding():
+    L = life(); b = L.react("praise", ctx(), feed=False)
+    assert b.kind == "gesture" and L.mood.score_now() == 0.0 and not L.mood.events
+
+def test_tease_variants_never_repeat_twice_in_a_row():
+    L = life(); _asks(L, 4); last = None
+    for _ in range(40):
+        t[0] += APPY_REACT_GAP_S
+        b = L.appy("appy_tease", ctx())
+        assert b.names != last; last = b.names
+
+def test_a_higher_grudge_turns_his_back_or_mocks_more():
+    def share(n):
+        L = life(); k = 0
+        for _ in range(300):
+            L.mood.grudge, L.mood._grudge_t = n, t[0]; t[0] += APPY_REACT_GAP_S
+            k += L.appy("appy_tease", ctx()).names != ("shake",)
+        return k
+    assert share(0.9) > share(0.0)
+
+def test_mood_brief_rounds_to_two_places():
+    L = life(); L.mood.feed("praise"); L.mood.feed("appy_tease")
+    assert L.mood_brief() == {"score": 0.25, "energy": L.mood_brief()["energy"], "grudge": 0.2}
+
+def test_appy_talking_about_him_gets_a_tilt_at_appy_and_no_mood_change():
+    L = life(); b = L.appy("appy_about", ctx())
+    assert b.kind == "seq" and b.spot == "appy" and b.names == ("huh",)
+    assert b.report == {"did": "tilted his head at you", "why": "you were talking about him", "at": "appy"}
+    assert L.mood.grudge_now() == 0.0 and L.mood.score_now() == 0.0 and not L.mood.events
+    t[0] += APPY_ABOUT_GAP_S - 1; assert L.appy("appy_about", ctx()) is None
+    t[0] += 2; assert L.appy("appy_about", ctx()) is not None
+    assert L.appy("appy_about", ctx(calm=True)) is None and L.appy("appy_about", ctx(mode="off")) is None
+
+def test_a_mention_never_blocks_the_next_digs_comeback():
+    L = life(); assert L.appy("appy_about", ctx())
+    assert L.appy("appy_tease", ctx()) is not None            # straight after the tilt
+    t[0] += 5; assert L.appy("appy_about", ctx()) is None     # but a dig does start the tease cooldown
+
+def test_appys_words_on_a_placed_pose_move_the_mood_but_not_him():
+    for intent in ("appy_tease", "appy_praise", "appy_about"):
+        L = life(); _asks(L, 1); g = L.mood.grudge_now()
+        assert L.appy(intent, ctx(pose="other", placed=True)) is None, intent
+        if intent == "appy_tease": assert L.mood.grudge_now() > g
+        if intent == "appy_praise": assert L.mood.grudge_now() < g
+        assert L.appy(intent, ctx()) is not None, intent                # no cooldown was started
+    L = life(); assert L.appy("appy_tease", ctx(pose="perch", placed=True)) is not None
+
+def test_appys_own_orders_never_touch_tudors_score():
+    for reaction in ("praise", "dance", "hello", "thanks", "scold", "yes"):
+        for kw in ({}, dict(calm=True), dict(mode="off"), dict(quiet=(0, 23))):
+            L = life(); t0 = t[0]; t[0] += 100
+            L.react(reaction, ctx(**kw), intent="appy_own")
+            assert L.mood.score_now() == 0.0 and not L.mood.events, (reaction, kw, L.mood.events)
+            assert L.mood.last_touch == t[0] != t0, (reaction, kw)         # but it resets the attention clock
+    L = life(); L.react("praise", ctx(), intent="tudor_asked"); assert L.mood.score_now() > 0   # Tudor's ask does
+
+def _seen(L, place):
+    L.presence({"place": place, "first_today": False, "away_s": None, "t": t[0]})
+
+def test_the_first_presence_after_a_start_is_a_baseline():
+    L = life(); _seen(L, "workbench")
+    assert L.step(ctx(place="workbench", pose="perch")) is None
+    _seen(L, "desk"); assert L.step(ctx(place="desk")).spot == "desk"       # a real change
+    _seen(L, "unknown"); _seen(L, "workbench")
+    assert L.step(ctx(place="workbench")) is None                           # after unknown: a baseline again
+    L = life(); L.presence({"place": "doorway", "first_today": True, "away_s": 40000.0, "t": t[0]})
+    assert L.step(_dz(place="doorway")).spot == "door"                      # an arrival is never a baseline
+    L = life(); L.presence({"place": "desk", "first_today": False, "away_s": 3600.0, "t": t[0]})
+    assert L.step(_dz(place="desk")) is not None
+
+def test_told_to_rest_neither_a_place_nor_appy_gets_him_up_until_tudor_does():
+    """Tudor's explicit rest wins: at the rest pose, a place event, Appy's dig, praise or mention don't get him up
+    (the mood still hears Appy); his next touch, word or a mode change does."""
+    L = life(); _seen(L, "desk"); L.told_to_rest()
+    for _ in range(30): t[0] += 1; assert L.step(ctx(pose="rest")) is None
+    _seen(L, "workbench")
+    t[0] += 1; assert L.step(ctx(pose="rest")) is None                       # dropped, not kept for later
+    for intent in ("appy_tease", "appy_praise", "appy_about"):
+        t[0] += APPY_REACT_GAP_S; assert L.appy(intent, ctx(pose="rest")) is None, intent
+    assert L.mood.grudge_now() > 0 and L.resting("rest") and not L.resting("perch")
+    L.touch()                                                               # Tudor: he may get up again
+    assert not L.resting("rest") and L.appy("appy_tease", ctx(pose="rest")) is not None
+    L = life(); _seen(L, "desk"); L.told_to_rest(); L.step(ctx(pose="rest"))
+    L.step(ctx(mode="dozing", pose="rest")); _seen(L, "workbench")         # a mode change
+    assert L.step(ctx(mode="dozing", pose="rest")).spot == "bench"
+    L = life(); _seen(L, "desk"); L.told_to_rest(); _seen(L, "workbench")   # rest told, but up: a place reacts
+    assert L.step(ctx(pose="perch")).spot == "bench"
+
+def test_in_focus_or_quiet_hours_he_still_comes_back_from_a_spot():
+    """Easing back to the perch after a place look isn't attention-seeking: Appy's focus and quiet hours don't keep
+    him facing the spot (Awake has no settle to bring him back)."""
+    for calm, hour in ((True, 11), (False, 2)):
+        L = life(hour); _seen(L, "desk"); _seen(L, "workbench")
+        b = L.step(ctx(calm=calm)); assert b.kind == "seq" and b.spot == "bench", b
+        got = None
+        for _ in range(600):
+            t[0] += 1; got = L.step(ctx(pose="other", calm=calm))
+            if got: break
+        assert got is not None and got.kind == "back", (calm, hour, got)
+        t[0] += 1000; assert L.step(ctx(calm=calm)) is None                # back on the perch: calm again
+        assert L.step(ctx(pose="other", placed=True, calm=calm)) is None    # a pose a person placed stays
+
+def test_a_pending_greeting_outlasts_the_servers_hand_hold():
+    """The hand gate stays shut HAND_CLEAR_S (3 s) after the hand has gone: a hand that leaves just inside the 10 s
+    wait still lets him greet."""
+    L = life(); _arrive(L)
+    for _ in range(12): t[0] += 1; assert L.step(_dz(can_move=False, hand=True, place="doorway")) is None   # left at 9 s
+    assert L.step(_dz(place="doorway")).kind == "seq"
 
 # ------------------------------------------------------------------------------- runner
 
