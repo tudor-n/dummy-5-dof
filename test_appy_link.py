@@ -205,6 +205,18 @@ def test_state_shape():
     _run(go)
 
 
+def test_each_process_has_its_own_boot_id():
+    a, b = A.Link(), A.Link()
+    assert isinstance(a.boot, str) and a.boot and a.boot != b.boot
+
+
+def test_events_and_state_carry_the_boot_id():
+    async def go(c):
+        assert (await _get(c, "/appy/events?since=0&wait=0"))["boot"] == sv.APPY.boot
+        assert (await _get(c, "/appy/state"))["boot"] == sv.APPY.boot
+    _run(go)
+
+
 def test_appy_is_never_a_client():
     async def go(c):
         n = len(S.clients)
