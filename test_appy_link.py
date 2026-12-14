@@ -5,7 +5,8 @@ Run with:  python test_appy_link.py        (or: pytest test_appy_link.py)
 The first half checks appy_link.py on its own. The second half runs server.py's /appy endpoints
 through aiohttp's test client, against the real 50 Hz control loop with a fake serial port.
 """
-import asyncio, contextlib, copy, io, json
+import asyncio
+import time, contextlib, copy, io, json
 
 import appy_link as A
 
@@ -340,6 +341,32 @@ def test_live_off_says_why_when_the_arm_link_was_lost():
         S.ser = _Ser(); await sv.handle(page, {"type": "live", "on": True}); await _seen_live()
         await sv.handle(page, {"type": "live", "on": False}); await _seen_live()     # a later off by hand doesn't inherit it
         assert (await lives())[-1] == (False, None), await lives()
+    _run(go, live=True, limp=0)
+
+
+def test_debug_no_limits_from_the_page_and_what_appy_sees():
+    """Debug "No limits": the page only (no /appy route turns it on), in memory only, so a restart has it off. The
+    hand check is its own second step, and turning No limits off turns it back on. /appy/state says both."""
+    async def go(c):
+        page = next(iter(S.clients))
+        st = await _get(c, "/appy/state")
+        assert st["debug"] is False and st["hand_check"] is True, st
+        sv.life_hush(); now = time.time()
+        assert sv.life_near(now) == "you touched the controls"
+        await sv.handle(page, {"type": "debug", "hand_check": False})        # not without No limits first
+        assert S.debug_hands is False
+        await sv.handle(page, {"type": "debug", "timing": True})
+        assert S.debug_timing and S.manual_at <= now, "the switch itself is not a touch on the controls"
+        assert sv.life_near(now) == "can't see hands"                    # the hush is gone; the hand check stays
+        assert sv.life_ctx("").no_gaps is True
+        await sv.handle(page, {"type": "debug", "timing": True, "hand_check": False})
+        assert sv.life_near(now) == "" and S.debug_hands
+        st = await _get(c, "/appy/state")
+        assert st["debug"] is True and st["hand_check"] is False, st
+        assert any("NO HAND CHECK" in e["msg"] for e in sv.LOGQ)
+        await sv.handle(page, {"type": "debug", "timing": False})       # off: both back
+        assert not S.debug_timing and not S.debug_hands and sv.life_ctx("").no_gaps is False
+        assert (await _get(c, "/appy/state"))["hand_check"] is True
     _run(go, live=True, limp=0)
 
 

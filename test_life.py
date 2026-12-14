@@ -513,6 +513,27 @@ def test_a_word_from_appy_dropped_at_a_closed_gate_starts_no_cooldown():
         if intent == "appy_tease": assert L.mood.grudge_now() > g         # the mood still heard it
         t[0] += 5; assert L.appy(intent, ctx()) is not None, intent
 
+def test_no_gaps_debug_drops_every_timing_limit_but_not_the_gates():
+    """Debug "No limits" (the page, reset at restart): no gap between Appy reactions or tilts, idle moves every
+    DEBUG_IDLE_S, quiet hours ignored. A shut server gate, Off, Appy's focus, a limp arm and rest stay as they are."""
+    from life import DEBUG_IDLE_S
+    L = life(); d = ctx(no_gaps=True)
+    for intent in ("appy_tease", "appy_praise", "appy_about", "appy_tease", "appy_about"):
+        assert L.appy(intent, d) is not None, intent                       # back to back, no 60 s gap
+    assert L.react("yes", d, intent="appy_own").report                     # attitude too, straight after
+    g = _gaps(life(), ctx(no_gaps=True))
+    assert min(g) >= DEBUG_IDLE_S[0] and max(g) <= DEBUG_IDLE_S[1] + 1, (min(g), max(g))
+    L = life(hour=2)                                                       # quiet hours: ignored
+    assert L.appy("appy_tease", ctx(no_gaps=True)) is not None
+    assert any(L.step(ctx(no_gaps=True)) for _ in range(30) if not t.__setitem__(0, t[0] + 1))
+    L = life()
+    assert L.appy("appy_tease", ctx(no_gaps=True, can_move=False)) is None
+    assert L.appy("appy_tease", ctx(no_gaps=True, calm=True)) is None
+    assert L.appy("appy_tease", ctx(no_gaps=True, mode="off")) is None
+    for _ in range(60): t[0] += 1; assert L.step(ctx(no_gaps=True, can_move=False)) is None
+    for _ in range(60): t[0] += 1; assert L.step(ctx(no_gaps=True, pose="limp")) is None
+
+
 def test_a_mention_never_blocks_the_next_digs_comeback():
     L = life(); assert L.appy("appy_about", ctx())
     assert L.appy("appy_tease", ctx()) is not None            # straight after the tilt
