@@ -386,6 +386,8 @@ class Life:
             self.mood.feed(intent)
         if self._appy_calm(ctx) or _placed_off_perch(ctx) or self.resting(ctx.pose):    # placed by hand or told to
             return None                                         # rest: the mood hears it, he stays put
+        if not ctx.can_move:        # a server gate is shut (Live off, the hush, a hand): the server would drop the
+            return None             # move, so it starts no gap either, or the next line would be dropped too
         now = self.clock()
         if about:
             if self._about_at is not None and now - self._about_at < APPY_ABOUT_GAP_S:

@@ -89,7 +89,9 @@ def test_learned_aliases_count():
 def test_personality_reactions():
     for text, cmd in [("Dummy, are you dumb?", "no"), ("Dummy, you stupid", "no"), ("Dummy, are you an idiot", "no"),
                       ("Dummy, good boy!", "praise"), ("Dummy, who's a good boy", "praise"), ("Dummy, well done", "praise"),
-                      ("Dummy, are you awake?", "yes"), ("Dummy, can you hear me", "yes")]:
+                      ("Dummy, are you awake?", "yes"), ("Dummy, can you hear me", "yes"),
+                      ("Dummy, wave at me", "hello"), ("Dummy, wave to me", "hello"), ("Dummy, wave hello", "hello"),
+                      ("Dummy, wave goodbye", "hello"), ("Dummy, say goodbye", "hello"), ("Dummy, wave at Appy", "hello")]:
         assert kind(text) == cmd, f"{text!r} -> {kind(text)}, wanted {cmd}"
 
 

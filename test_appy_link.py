@@ -315,6 +315,34 @@ def test_wake_refused_while_the_arm_link_is_lost():
     _run(go)
 
 
+async def _seen_live():
+    """Until the control loop has seen Live as it is now (appy_live_tick, once a tick)."""
+    t0 = asyncio.get_running_loop().time()
+    while sv.APPY.live_was != S.live and asyncio.get_running_loop().time() - t0 < 5: await asyncio.sleep(0.01)
+    assert sv.APPY.live_was == S.live, "the control loop never saw Live change"
+
+
+def test_live_off_says_why_when_the_arm_link_was_lost():
+    """Appy tells Tudor once when the link took Live down (the server never turns it back on), and says nothing
+    when Live was switched off by hand: the off event carries why="link_lost" only for the first."""
+    async def go(c):
+        page = next(iter(S.clients))
+        await _seen_live()
+        seq = (await _get(c, "/appy/state"))["seq"]
+        async def lives():
+            return [(x["on"], x.get("why")) for x in (await _get(c, f"/appy/events?since={seq}&wait=0"))["events"]
+                    if x["kind"] == "live"]
+        await sv.handle(page, {"type": "live", "on": False}); await _seen_live()     # by hand: no why
+        await sv.handle(page, {"type": "live", "on": True}); await _seen_live()
+        S.port = "/dev/ttyACM0"; S.ser = _Dead(); sv.ser_write(b"GET\n")             # the link dies
+        assert S.live is False; await _seen_live()
+        assert await lives() == [(False, None), (True, None), (False, "link_lost")], await lives()
+        S.ser = _Ser(); await sv.handle(page, {"type": "live", "on": True}); await _seen_live()
+        await sv.handle(page, {"type": "live", "on": False}); await _seen_live()     # a later off by hand doesn't inherit it
+        assert (await lives())[-1] == (False, None), await lives()
+    _run(go, live=True, limp=0)
+
+
 def test_wake_fails_if_the_arm_link_drops_part_way():
     """The link going while he gets up (on the way to the perch, or mid-stretch) is never "awake"."""
     for stage in ("perch", "stretch"):
