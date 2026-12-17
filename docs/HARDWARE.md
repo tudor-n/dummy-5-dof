@@ -57,8 +57,9 @@ MAX98357A           ESP32 (30-pin DevKit V1: the row with EN and VIN,
   make a loop.
 - The 1 kΩ resistors keep the ESP32 from feeding the amp through its input diodes while the
   servo PSU is switched off. With the PSU off the arm is silent (the server can't tell).
-- More volume, if it's ever needed: GAIN to GND is +3 dB, GAIN through 100 kΩ to GND +6 dB. A box
-  behind the speaker helps more than either, mostly on low notes.
+- The speaker sits inside Dummy's case, which acts as its box: that made it loud enough to hear
+  over music from the laptop, with GAIN unconnected. More, if it's ever needed: GAIN to GND is
+  +3 dB, GAIN through 100 kΩ to GND +6 dB (may clip the loudest tones on 5.1 V).
 
 ## Geometry
 
@@ -179,11 +180,12 @@ intelligence is in `server.py`, so it can be changed without reflashing.
 | `WIFI <ssid><TAB><password>` | Join that network now and at every boot; `WIFI -` forgets it. USB only |
 | `PAIR` | Replies `P <64 hex>`, a new WiFi login key; the old one is revoked. `P -` with no network. USB only |
 | `T f ms [f ms ...]` | Plays tones on the arm's speaker: Hz and ms, `0` Hz a gap, up to 16 pairs. A new `T` cuts off the one playing. No reply |
-| `CAPS` | Replies `K tone`. Firmware older than the speaker doesn't answer, and the server then plays sounds on the laptop |
+| `CAPS` | Replies `K tone`, or `K` if the speaker failed to start. Firmware older than the speaker doesn't answer. Without `tone` the server plays sounds on the laptop |
 
-The speaker is small and has no box, so it can hardly play below ~600 Hz. A sound whose highest
-tone is under 600 Hz is lifted as a whole on the arm: by a fifth if that is enough (sad, huh), else
-by an octave (no, nope). Sounds with any tone above it play as written, so no melody is bent.
+The speaker is small, so it can hardly play below ~600 Hz. The server (`hearing.tone_line`) lifts a
+sound whose highest tone is under 600 Hz as a whole: by a fifth if that is enough (sad, huh), else
+by an octave (no, nope). Sounds with any tone above it play as written, so no melody is bent. The
+lift is chosen before the mood's pitch is applied, so a happier Dummy always sounds higher.
 
 Moving a channel wakes it from the relaxed state automatically.
 

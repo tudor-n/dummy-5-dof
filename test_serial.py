@@ -90,6 +90,19 @@ def test_handshake_reads_what_the_firmware_can_do():
     fake.close()
 
 
+def test_firmware_whose_speaker_failed_says_so_and_is_not_waited_for():
+    fake = FakePort(answer=REPLY, caps=b"K\n")
+    t = time.time(); ser, pose = connect(fake)
+    assert ser is fake and S.S.arm_caps == set() and time.time() - t < 0.5
+    fake.close()
+
+
+def test_caps_is_read_only_from_a_line_of_its_own():
+    assert S.CAPS_RE.search(b"boot: OK\n") is None
+    assert S.CAPS_RE.search(b"S 1 2 3 4 5 6 E0\nK tone\r\n").group(1) == b" tone"
+    assert S.CAPS_RE.search(b"K tone\n").group(1) == b" tone"
+
+
 def test_old_firmware_without_caps_still_connects_and_has_no_tone():
     S.S.arm_caps = {"tone"}                 # left over from an earlier link
     fake = FakePort(answer=REPLY)

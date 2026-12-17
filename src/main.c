@@ -6,7 +6,7 @@
 //   WIFI <ssid>\t<pass>   -> join that network from now on; "WIFI -" forgets it               (USB only)
 //   PAIR                  -> replies "P <key, 64 hex>": the WiFi login key, the old one revoked (USB only)
 //   T f1 ms1 [f2 ms2 ...] -> play tones on the arm's speaker (Hz, ms; 0 Hz = gap); cuts off the last (audio.c)
-//   CAPS                  -> replies "K tone": what this firmware can do beyond the above
+//   CAPS                  -> replies "K tone" ("K" if the speaker failed to start): what it can do beyond the above
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -112,7 +112,7 @@ static void handle_line(char *s, int fd) {
     } else if (s[0] == 'T' && s[1] == ' ') {          // T f ms [f ms ...]: a sound on the arm's speaker
         audio_play(s + 2);
     } else if (strcmp(s, "CAPS") == 0) {               // older firmware ignores this, so no reply = no speaker
-        reply(fd, "K tone\n");
+        reply(fd, audio_ready() ? "K tone\n" : "K\n");   // I2S failed at boot: the laptop plays them
     } else if (strncmp(s, "GET", 3) == 0) {
         char out[96];
         snprintf(out, sizeof(out), "S %.1f %.1f %.1f %.1f %.1f %.1f E%d\n",

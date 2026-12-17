@@ -702,11 +702,20 @@ SOUNDS = {"wake": [(660, 70), (0, 25), (990, 90)],    # heard the name: say the 
           "mocking": [(784, 220), (0, 30), (659, 160), (0, 30), (880, 160), (0, 30), (784, 220), (0, 30), (659, 320)]}  # "nyah-nyah"
 
 
+ARM_LOW_HZ = 600   # the arm's speaker is small: it can hardly play below this
+
+
 def tone_line(name, pitch=1.0, tempo=1.0):
     """The sound as a "T f ms ..." line for the arm's speaker (src/audio.c renders it), and its
-    length in seconds, counted exactly as _tone counts it so the mic's self-mute is the same."""
+    length in seconds, counted exactly as _tone counts it so the mic's self-mute is the same.
+    A sound whose top note is under ARM_LOW_HZ (no, nope, sad, huh) is lifted as a whole: by a
+    fifth when that is enough, else an octave; one with any note above it plays as written, so no
+    melody gets one note moved. The lift is chosen from the sound as written, before the mood's
+    pitch, so a happier Dummy always sounds higher, never a lift-step lower."""
     parts = SOUNDS[name]
-    line = "T " + " ".join(f"{round(f * pitch)} {round(ms / tempo)}" for f, ms in parts) + "\n"
+    top = max(f for f, _ in parts)
+    lift = 1.0 if top >= ARM_LOW_HZ else 1.5 if top * 1.5 >= ARM_LOW_HZ else 2.0
+    line = "T " + " ".join(f"{round(f * lift * pitch)} {round(ms / tempo)}" for f, ms in parts) + "\n"
     return line.encode(), sum(int(SR * ms / 1000 / tempo) for _, ms in parts) / SR
 
 

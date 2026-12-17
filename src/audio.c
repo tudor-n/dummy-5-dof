@@ -1,8 +1,10 @@
 // Dummy's speaker. The server sends a sound as a tone list ("T 660 70 0 25 990 90": Hz and ms,
 // 0 Hz = a gap), and a task of its own renders it into a MAX98357A over I2S. The tones match
 // hearing.py's _tone: a sine per tone, its phase from 0, a linear fade in and out of
-// min(n/4, 8 ms) samples, at 0.22 of full scale. Command handling only copies the list into a
-// one-slot queue, so a sound never holds up the servo loop; a new sound cuts off the one playing.
+// min(n/4, 8 ms) samples; louder (AMP), as tuned on the bench. Command handling only copies the
+// list into a one-slot queue, so a sound never holds up the servo loop; a new sound cuts off the
+// one playing. What to play is the server's business: hearing.tone_line lifts the low sounds the
+// small speaker can't play, and applies the mood's pitch and tempo.
 #include <math.h>
 #include <stdlib.h>
 #include <stdint.h>
@@ -17,14 +19,13 @@
 #define PIN_WS     25            // MAX98357A LRC
 #define PIN_DOUT   27            // MAX98357A DIN
 #define SR         16000         // samples per second, as hearing.py's SR
-#define AMP        (0.90f * 32767.0f)   // tuned by ear on the bench (hearing.py plays at 0.22)
+#define AMP        (0.90f * 32767.0f)   // tuned by ear on the bench (the laptop plays at 0.22)
 #define MAX_TONES  16            // fits a 128-byte command line
-#define CHUNK      256           // samples per I2S write (16 ms): how soon a new sound cuts in
-// A small bare speaker barely moves air below ~600 Hz, so "no" (300/220 Hz), "nope" and "sad" were
-// near silent. A sound whose highest tone is below LOW_HZ is lifted as a whole: by a fifth when that
-// brings its top to LOW_HZ (sad, huh: an octave made sad bright and not sad), else by an octave. Sounds with any tone above it (happy, hello, bow) play as written, so no
-// melody gets one note moved. (Mixing in harmonics instead was louder but sounded wrong.)
-#define LOW_HZ     600
+#define MAX_HZ     (SR / 2 - 1)  // above Nyquist a tone would alias: clamped
+#define MAX_MS     5000          // one tone at most this long: clamped
+#define CHUNK      256           // samples per I2S write (16 ms). A new sound is noticed between chunks,
+                                 // then the I2S DMA queue (6 x 240 samples, ~90 ms) still plays out
+#define CUT        32            // samples (2 ms) to fade a cut-off tone to zero, so it doesn't click
 
 typedef struct { int n; uint16_t f[MAX_TONES]; uint16_t ms[MAX_TONES]; } seq_t;
 
@@ -32,9 +33,15 @@ static const char *TAG = "AUDIO";
 static i2s_chan_handle_t tx;
 static QueueHandle_t q;
 
+static void write_samples(const int16_t *b, int m) {
+    size_t wrote;
+    i2s_channel_write(tx, b, m * sizeof(int16_t), &wrote, portMAX_DELAY);
+}
+
 static void audio_task(void *arg) {
     static int16_t buf[CHUNK];
     seq_t s, next;
+    int16_t last = 0;            // the last sample written: where a cut-off tone fades from
     while (1) {
         xQueueReceive(q, &s, portMAX_DELAY);
     restart:
@@ -43,7 +50,11 @@ static void audio_task(void *arg) {
             int ramp = n / 4 < SR * 8 / 1000 ? n / 4 : SR * 8 / 1000;
             float w = 2.0f * (float)M_PI * s.f[t] / SR;
             for (int i0 = 0; i0 < n; i0 += CHUNK) {
-                if (xQueueReceive(q, &next, 0) == pdTRUE) { s = next; goto restart; }
+                if (xQueueReceive(q, &next, 0) == pdTRUE) {
+                    for (int k = 0; k < CUT; k++) buf[k] = (int16_t)((int32_t)last * (CUT - 1 - k) / (CUT - 1));
+                    write_samples(buf, CUT); last = 0;
+                    s = next; goto restart;
+                }
                 int m = n - i0 < CHUNK ? n - i0 : CHUNK;
                 for (int k = 0; k < m; k++) {
                     int i = i0 + k;
@@ -54,8 +65,7 @@ static void audio_task(void *arg) {
                     }
                     buf[k] = (int16_t)(a * AMP);
                 }
-                size_t wrote;
-                i2s_channel_write(tx, buf, m * sizeof(int16_t), &wrote, portMAX_DELAY);
+                write_samples(buf, m); last = buf[m - 1];
             }
         }
     }
@@ -75,8 +85,12 @@ void audio_start(void) {
         ESP_LOGE(TAG, "I2S setup failed"); return;
     }
     q = xQueueCreate(1, sizeof(seq_t));
-    xTaskCreatePinnedToCore(audio_task, "audio", 4096, NULL, 5, NULL, 1);
+    if (q && xTaskCreatePinnedToCore(audio_task, "audio", 4096, NULL, 5, NULL, 1) != pdPASS) {
+        ESP_LOGE(TAG, "no audio task"); vQueueDelete(q); q = NULL;
+    }
 }
+
+int audio_ready(void) { return q != NULL; }
 
 int audio_play(const char *args) {
     if (!q) return 0;
@@ -86,16 +100,11 @@ int audio_play(const char *args) {
         char *e1, *e2;
         long f = strtol(p, &e1, 10); if (e1 == p) break;
         long ms = strtol(e1, &e2, 10); if (e2 == e1) break;
-        if (f < 0 || f > 20000 || ms < 0 || ms > 5000) return 0;
-        s.f[s.n] = (uint16_t)f; s.ms[s.n] = (uint16_t)ms; s.n++; p = e2;
+        s.f[s.n] = (uint16_t)(f < 0 ? 0 : f > MAX_HZ ? MAX_HZ : f);       // clamped, not refused: the
+        s.ms[s.n] = (uint16_t)(ms < 0 ? 0 : ms > MAX_MS ? MAX_MS : ms);   // server has muted the mic for it
+        s.n++; p = e2;
     }
     if (!s.n) return 0;
-    int top = 0;
-    for (int i = 0; i < s.n; i++) if (s.f[i] > top) top = s.f[i];
-    if (top < LOW_HZ) {
-        int up = top * 3 / 2 >= LOW_HZ ? 3 : 4;          // x1.5 or x2, in halves
-        for (int i = 0; i < s.n; i++) s.f[i] = (uint16_t)(s.f[i] * up / 2);
-    }
     xQueueOverwrite(q, &s);
     return 1;
 }

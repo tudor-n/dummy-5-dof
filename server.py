@@ -1178,7 +1178,9 @@ def arm_play(line):
     """A "T f ms ..." sound for the arm's speaker (hearing.Sounds calls this, from any thread).
     True when it went to the arm; False (no link, or firmware without a speaker) and the caller
     plays it on the laptop. Writes happen on the event loop only, so a failed one gives the link
-    up there (link_lost), never on the voice thread."""
+    up there (link_lost), never on the voice thread. From another thread True means "handed to
+    the loop": should the link drop before the loop writes it, that one sound is lost, not moved
+    to the laptop (rare, and the next sound finds the link gone)."""
     if S.ser is None or "tone" not in S.arm_caps or LOOP is None: return False
     try: on_loop = asyncio.get_running_loop() is LOOP
     except RuntimeError: on_loop = False
@@ -2657,7 +2659,7 @@ async def vocab(req):
 STATE_RE = re.compile(rb"S (-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?) "
                       rb"(-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?)(?: E([01]))?\r?\n")
 HANDSHAKE_S = 10.0   # how long a freshly opened port gets to answer GET (it resets the ESP32, which then boots)
-CAPS_RE = re.compile(rb"K ([a-z ]*)\r?\n")   # the answer to CAPS: what the firmware can do ("tone": a speaker)
+CAPS_RE = re.compile(rb"(?:^|\n)K((?: [a-z]+)*)\r?\n")   # the answer to CAPS, a line of its own: "K tone" = a speaker
 CAPS_S = 0.6         # firmware older than CAPS doesn't answer it: wait this long, then assume nothing
 
 def parse_state(buf):
@@ -2695,7 +2697,12 @@ def connect_serial(port, wait=HANDSHAKE_S):
         st = parse_state(buf)
         if st:
             S.engaged = st[1]
-            S.arm_caps = read_caps(ser); S.last_write = time.time()     # CAPS was the last write
+            try: S.arm_caps = read_caps(ser)
+            except Exception:                   # the link died between GET and CAPS: don't leave it open
+                try: ser.close()
+                except Exception: pass
+                raise
+            S.last_write = time.time()          # CAPS was the last write
             start_reader(ser)
             return ser, st[0]
     try: ser.close()
