@@ -2,6 +2,7 @@
 import random
 from datetime import datetime
 
+
 from life import Mood, in_quiet, Life, Ctx
 
 t = [1_000_000.0]
@@ -392,7 +393,7 @@ def test_seq_with_no_names_is_shaped_without_crashing():
 
 # ------------------------------------------------------------------------------- Appy's intents (Part C)
 
-from life import APPY_REACT_GAP_S, APPY_ABOUT_GAP_S
+from life import APPY_REACT_GAP_S, APPY_ABOUT_GAP_S, RALLY_MAX, ANSWERS
 
 def _asks(L, n=1):
     for _ in range(n): L.mood.feed("appy_tease")
@@ -400,8 +401,9 @@ def _asks(L, n=1):
 def test_a_tease_raises_the_grudge_and_he_answers_at_appy():
     L = life(); b = L.appy("appy_tease", ctx())
     assert L.mood.grudge_now() > 0 and L.mood.score_now() == 0.0
-    assert b.kind == "seq" and b.spot == "appy" and b.names in (("turn_back",), ("shake",), ("mock",))
+    assert b.kind == "seq" and b.spot == "appy" and b.names in [o[0] for o in ANSWERS["appy_tease"]], b.names
     assert b.away == (b.names == ("turn_back",))
+    assert b.report["round"] == 1 and b.report["ended"] is False
     assert b.report["at"] == "appy" and b.report["did"] and b.report["why"]
     assert L.appy("appy_tease", ctx(mode="off")) is None
 
@@ -425,8 +427,9 @@ def test_a_tease_at_rest_in_quiet_hours_only_raises_the_grudge():
 def test_appy_praise_lowers_the_grudge_with_a_bounce_at_appy():
     L = life(); _asks(L, 2); g = L.mood.grudge_now()
     b = L.appy("appy_praise", ctx())
-    assert L.mood.grudge_now() < g and b.kind == "seq" and b.spot == "appy" and b.names == ("perk",)
-    assert b.report == {"did": "gave you a pleased little bounce", "why": b.report["why"], "at": "appy"}
+    assert L.mood.grudge_now() < g and b.kind == "seq" and b.spot == "appy"
+    assert (b.names, b.report["did"]) in [o[:2] for o in ANSWERS["appy_praise"]], b
+    assert b.report == {"did": b.report["did"], "why": "you praised him", "at": "appy", "round": 1, "ended": False}
 
 def _own(grudge_feeds, **kw):
     L = life(); _asks(L, grudge_feeds)
@@ -497,12 +500,78 @@ def test_mood_brief_rounds_to_two_places():
 
 def test_appy_talking_about_him_gets_a_tilt_at_appy_and_no_mood_change():
     L = life(); b = L.appy("appy_about", ctx())
-    assert b.kind == "seq" and b.spot == "appy" and b.names == ("huh",)
-    assert b.report == {"did": "tilted his head at you", "why": "you were talking about him", "at": "appy"}
+    assert b.kind == "seq" and b.spot == "appy" and "huh" in b.names
+    assert (b.names, b.report["did"]) in [o[:2] for o in ANSWERS["appy_about"]], b
+    assert b.report == {"did": b.report["did"], "why": "you were talking about him", "at": "appy", "round": 1, "ended": False}
     assert L.mood.grudge_now() == 0.0 and L.mood.score_now() == 0.0 and not L.mood.events
     t[0] += APPY_ABOUT_GAP_S - 1; assert L.appy("appy_about", ctx()) is None
     t[0] += 2; assert L.appy("appy_about", ctx()) is not None
     assert L.appy("appy_about", ctx(calm=True)) is None and L.appy("appy_about", ctx(mode="off")) is None
+
+def test_a_word_from_appy_dropped_at_a_closed_gate_starts_no_cooldown():
+    # Live off, the hush after the controls, a hand: the server drops the move, so it must not use up the
+    # minute either, or the next line (gate open by then) is "noted" too
+    for intent in ("appy_tease", "appy_praise", "appy_about"):
+        L = life(); g = L.mood.grudge_now()
+        assert L.appy(intent, ctx(can_move=False)) is None
+        if intent == "appy_tease": assert L.mood.grudge_now() > g         # the mood still heard it
+        t[0] += 5; assert L.appy(intent, ctx()) is not None, intent
+
+def test_no_gaps_debug_drops_every_timing_limit_but_not_the_gates():
+    """Debug "No limits" (the page, reset at restart): no gap between Appy reactions or tilts, idle moves every
+    DEBUG_IDLE_S, quiet hours ignored. A shut server gate, Off, Appy's focus, a limp arm and rest stay as they are."""
+    from life import DEBUG_IDLE_S
+    L = life(); d = ctx(no_gaps=True)
+    for intent in ("appy_tease", "appy_praise", "appy_about", "appy_tease", "appy_about"):
+        assert L.appy(intent, d) is not None, intent                       # back to back, no 60 s gap
+    assert L.react("yes", d, intent="appy_own").report                     # attitude too, straight after
+    g = _gaps(life(), ctx(no_gaps=True))
+    assert min(g) >= DEBUG_IDLE_S[0] and max(g) <= DEBUG_IDLE_S[1] + 1, (min(g), max(g))
+    L = life(hour=2)                                                       # quiet hours: ignored
+    assert L.appy("appy_tease", ctx(no_gaps=True)) is not None
+    assert any(L.step(ctx(no_gaps=True)) for _ in range(30) if not t.__setitem__(0, t[0] + 1))
+    L = life()
+    assert L.appy("appy_tease", ctx(no_gaps=True, can_move=False)) is None
+    assert L.appy("appy_tease", ctx(no_gaps=True, calm=True)) is None
+    assert L.appy("appy_tease", ctx(no_gaps=True, mode="off")) is None
+    for _ in range(60): t[0] += 1; assert L.step(ctx(no_gaps=True, can_move=False)) is None
+    for _ in range(60): t[0] += 1; assert L.step(ctx(no_gaps=True, pose="limp")) is None
+
+
+def test_a_rally_with_appy_goes_on_for_a_few_rounds_then_he_ends_it():
+    """Tudor, 14 Dec: Appy digs, DUMMY answers, Appy answers that, DUMMY again... "at times so it doesn't feel scripted".
+    Round 1 is a fresh line (the 60 s gap applies); rounds 2+ answer Appy's reply to his report, with no gap. He keeps
+    going with a falling chance, and ends with a closing gesture (report ended); by RALLY_MAX at the latest."""
+    from life import RALLY_MAX
+    lengths, closers = [], set()
+    for seed in range(40):
+        L = life(); L.rng = random.Random(seed)
+        b = L.appy("appy_tease", ctx()); assert b.report["round"] == 1 and b.report["ended"] is False, b.report
+        n = 1
+        while not b.report["ended"]:
+            n += 1; t[0] += 3
+            b = L.appy(random.Random(seed + n).choice(("appy_tease", "appy_about", "appy_praise")), ctx(), round=n)
+            assert b is not None and b.report["round"] == n, (n, b)
+        assert n <= RALLY_MAX
+        lengths.append(n); closers.add(b.names)
+    assert min(lengths) <= 2 and max(lengths) >= 4, lengths          # sometimes short, sometimes long: not scripted
+    assert len(set(lengths)) >= 3 and len(closers) >= 2, (lengths, closers)
+
+def test_a_rally_round_skips_the_gap_but_never_a_gate_and_a_fresh_line_still_waits():
+    L = life(); assert L.appy("appy_tease", ctx())
+    t[0] += 5
+    assert L.appy("appy_tease", ctx()) is None                           # a fresh line: the 60 s gap
+    assert L.appy("appy_tease", ctx(), round=2) is not None              # Appy's reply to his report: no gap
+    assert L.appy("appy_tease", ctx(can_move=False), round=3) is None    # every gate still holds
+    assert L.appy("appy_tease", ctx(calm=True), round=3) is None
+    assert L.appy("appy_tease", ctx(), round=RALLY_MAX + 1).report["ended"] is True   # past the cap: only a closer
+
+def test_his_answers_to_appy_vary_round_to_round():
+    L = life(); seen = []
+    for n in range(1, 30):
+        t[0] += 61; b = L.appy("appy_praise", ctx()); seen.append(b.names)
+    assert len(set(seen)) >= 2 and all(a != b for a, b in zip(seen, seen[1:])), seen
+
 
 def test_a_mention_never_blocks_the_next_digs_comeback():
     L = life(); assert L.appy("appy_about", ctx())

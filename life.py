@@ -171,6 +171,7 @@ class Mood:
 # ---------------------------------------------------------------------------- what he does
 
 SETTLE_AFTER_S = 120.0           # Dozing: perched and left alone this long, then he settles
+DEBUG_IDLE_S = (5.0, 10.0)       # debug "No limits" (Ctx.no_gaps): his own moves this far apart
 CHATTY_IDLE_S = (20.0, 40.0)     # the chatty test mode: his own moves this far apart, whatever idle_every
                                  # says. Only this gap changes: every gate, the hush and quiet hours stay
 
@@ -201,6 +202,25 @@ UNKNOWN = [("any", ("nod",))]         # a reaction we don't know nods, in every 
 
 APPY_REACT_GAP_S = 60.0          # at most one Appy-directed reaction (dig comeback, praise, attitude) per this
 APPY_ABOUT_GAP_S = 60.0          # his tilt at being talked about has its own gap; it never blocks a comeback
+RALLY_MAX = 6                    # an exchange with Appy ends by this round at the latest (his closer)
+RALLY_GO_ON = {2: 0.85, 3: 0.7, 4: 0.5, 5: 0.35}   # the chance he answers round n in kind rather than ending it
+# His answers to Appy's talk: (names, what he did, weight); "g" = 1 + 2 x grudge. Never the same one twice in a row.
+ANSWERS = {
+    "appy_tease": [(("shake",), "shook his head at you", 2.0), (("mock",), "mocked you", "g"),
+                   (("turn_back",), "turned his back on you", "g"), (("huh", "shake"), "tilted his head, then shook it at you", 1.0)],
+    "appy_praise": [(("perk",), "gave you a pleased little bounce", 2.0), (("perk", "nod"), "bounced and nodded at you", 1.5),
+                    (("bow",), "took a little bow at you", 1.0)],
+    "appy_about": [(("huh",), "tilted his head at you", 2.0), (("huh", "nod"), "tilted his head, then nodded at you", 1.0),
+                   (("glance", "huh"), "glanced over, then tilted his head at you", 1.0)],
+}
+# ...and how he ends an exchange (the report's ended)
+CLOSERS = {
+    "appy_tease": [(("turn_back",), "had enough and turned his back on you", "g"), (("shake",), "shook his head and let it go", 1.0),
+                   (("sad",), "drooped and let you have the last word", 1.0)],
+    "appy_praise": [(("perk",), "gave you one last happy bounce", 1.0), (("bow",), "bowed, and that was that", 1.0)],
+    "appy_about": [(("huh",), "tilted his head one last time", 1.0), (("glance",), "glanced away, done talking", 1.0)],
+}
+WHY = {"appy_tease": "you teased him", "appy_praise": "you praised him", "appy_about": "you were talking about him"}
 APPY_TEMPO = 0.7                 # done-then-shake: the asked gesture runs this much slower
 
 
@@ -231,6 +251,8 @@ class Ctx:
     chatty: bool = False         # the chatty test mode (voice.json "chatty"): idle moves every CHATTY_IDLE_S
     place: str = "unknown"       # where Tudor is: fresh from Appy or "unknown" (the server decides)
     hand: bool = False           # the closed gate is a hand in view: the one a place greeting waits out
+    no_gaps: bool = False        # debug "No limits" (the page; off at every restart): no gaps between Appy reactions,
+                                 # idle moves every DEBUG_IDLE_S, quiet hours ignored. Every gate still holds
 
 
 def _placed_off_perch(ctx):
@@ -248,13 +270,13 @@ class Life:
         self._quiet_since = clock()          # last touch, reaction or rise (not Life's own idle moves)
         self._rest_told = False              # told to rest: Awake stays down until touched, spoken to or the mode changes
         self._mode = None                    # the mode step() last saw
-        self._chatty = False                 # the chatty test mode step() last saw
+        self._chatty = (False, False)        # (chatty, no_gaps) as step() last saw them
         self._place = None                   # the place Appy last reported
         self._pending = None                 # (body, t) of a place event waiting for the hand
         self._appy_at = None                 # when he last reacted at Appy (digs, praise, attitude)
         self._about_at = None                # when he last tilted at being talked about
         self._quiet = (23, 8)                # the quiet hours the last ctx carried (for mood_brief)
-        self._tease_last = None              # the comeback names he last used
+        self._answer_last = {}               # (intent, going on) -> the answer he last gave Appy
 
     def _bump(self):
         self._quiet_since = self.clock()
@@ -335,7 +357,7 @@ class Life:
         if feed:                             # Appy's own order is attention, never Tudor's praise, hello or thanks
             self.mood.feed("command" if intent == "appy_own" else FEEDS.get(reaction, "command"))
         self._bump(); self._rest_told = False
-        if intent == "appy_own" and not self._appy_calm(ctx) and self._appy_free():
+        if intent == "appy_own" and not self._appy_calm(ctx) and self._appy_free(ctx):
             return self._own_order(reaction, ctx)
         if ctx.mode == "off":
             if reaction == "trick":
@@ -350,10 +372,14 @@ class Life:
 
     def _appy_calm(self, ctx):
         """No comebacks or attitude: he is off, Appy is in focus, or it is quiet hours."""
-        return ctx.mode == "off" or ctx.calm or in_quiet(self.mood.wall().hour, ctx.quiet)
+        return ctx.mode == "off" or ctx.calm or self._quiet_now(ctx)
 
-    def _appy_free(self):
-        return self._appy_at is None or self.clock() - self._appy_at >= APPY_REACT_GAP_S
+    def _quiet_now(self, ctx):
+        """Quiet hours now (never in debug "No limits")."""
+        return not ctx.no_gaps and in_quiet(self.mood.wall().hour, ctx.quiet)
+
+    def _appy_free(self, ctx):
+        return ctx.no_gaps or self._appy_at is None or self.clock() - self._appy_at >= APPY_REACT_GAP_S
 
     def _at_appy(self, names, ctx, did, why, size=1.0, away=False):
         b = self._shaped("seq", names, ctx, why, size)
@@ -377,35 +403,43 @@ class Life:
             return b
         return self._at_appy(("huh",) + names, ctx, "did it, with a tilt toward you first", why, size)
 
-    def appy(self, intent, ctx):
+    def appy(self, intent, ctx, round=1):
         """Appy said something with no task: a dig, praise or a line about him. The mood always hears the first
-        two; he answers only when free (not off, not Appy's focus, not quiet hours, a minute since the last)."""
+        two; he answers only when free (not off, not Appy's focus, not quiet hours, every server gate open).
+        round: 1 for a fresh line, which waits out the 60 s gap; n > 1 when Appy answered his last report (the server
+        checks reply_to), the same exchange going on: no gap, and he keeps it going with a falling chance (RALLY_GO_ON,
+        a grudge keeps a tease fight going longer), else ends it with a closing gesture. The report says round, ended."""
         self._quiet = ctx.quiet
         about = intent == "appy_about"
         if not about:
             self.mood.feed(intent)
         if self._appy_calm(ctx) or _placed_off_perch(ctx) or self.resting(ctx.pose):    # placed by hand or told to
             return None                                         # rest: the mood hears it, he stays put
-        now = self.clock()
-        if about:
-            if self._about_at is not None and now - self._about_at < APPY_ABOUT_GAP_S:
-                return None
-            self._about_at = now
-            self._bump()
-            return self._at_appy(("huh",), ctx, "tilted his head at you", "you were talking about him")
-        if intent not in ("appy_tease", "appy_praise") or not self._appy_free():
+        if not ctx.can_move:        # a server gate is shut (Live off, the hush, a hand): the server would drop the
+            return None             # move, so it starts no gap either, or the next line would be dropped too
+        if intent not in ANSWERS:
             return None
-        self._appy_at = now
+        now, rally = self.clock(), round > 1
+        if not rally:
+            if about and not ctx.no_gaps and self._about_at is not None and now - self._about_at < APPY_ABOUT_GAP_S:
+                return None
+            if not about and not self._appy_free(ctx):
+                return None
+        if about: self._about_at = now
+        else: self._appy_at = now
         self._bump()
-        if intent == "appy_praise":
-            return self._at_appy(("perk",), ctx, "gave you a pleased little bounce", "you praised him")
-        g = self.mood.grudge_now()          # the higher it is, the more he turns his back or mocks
-        pool = {"turn_back": 1 + 2 * g, "shake": 2.0, "mock": 1 + 2 * g}
-        pool.pop(self._tease_last, None)
-        n = self.rng.choices(list(pool), list(pool.values()))[0]
-        self._tease_last = n
-        did = {"turn_back": "turned his back on you", "shake": "shook his head at you", "mock": "mocked you"}[n]
-        return self._at_appy((n,), ctx, did, "you teased him", away=n == "turn_back")
+        g = self.mood.grudge_now()          # the higher it is, the more he turns his back or mocks, and fights on
+        go_on = round < RALLY_MAX and (not rally or self.rng.random() <
+                                       min(0.95, RALLY_GO_ON.get(round, 0.0) + (0.2 * g if intent == "appy_tease" else 0.0)))
+        options = ANSWERS[intent] if go_on else CLOSERS[intent]
+        last = self._answer_last.get((intent, go_on))
+        fresh = [o for o in options if o[0] != last] or options
+        names, did, w = self.rng.choices(fresh, [1 + 2 * g if o[2] == "g" else o[2] for o in fresh])[0]
+        self._answer_last[(intent, go_on)] = names
+        why = WHY[intent] + (" back" if rally and intent != "appy_about" else "")
+        b = self._at_appy(names, ctx, did, why, away=names[0] == "turn_back")
+        b.report.update(round=round, ended=not go_on)
+        return b
 
     def mood_brief(self):
         m = self.mood
@@ -416,6 +450,7 @@ class Life:
         self._bump(); self._rest_told = False
 
     def _idle_gap(self, ctx):
+        if ctx.no_gaps: return self.rng.uniform(*DEBUG_IDLE_S)
         if ctx.chatty: return self.rng.uniform(*CHATTY_IDLE_S)
         return ctx.idle_every * self.rng.uniform(0.5, 1.5)
 
@@ -432,8 +467,8 @@ class Life:
         if ctx.mode != self._mode:
             if self._mode is not None: self._rest_told = False
             self._mode = ctx.mode
-        if ctx.chatty != self._chatty:       # switched: the next idle move is drawn again at the new pace
-            self._chatty = ctx.chatty; self._next_idle = None
+        if (ctx.chatty, ctx.no_gaps) != self._chatty:   # switched: the next idle move is drawn again at the new pace
+            self._chatty = (ctx.chatty, ctx.no_gaps); self._next_idle = None
         if ctx.mode == "off":
             self._pending = None
             return None
@@ -469,7 +504,7 @@ class Life:
         # left facing a spot (a seq stays there "until the next behaviour"): the next move is the way back. That
         # isn't seeking attention, so it comes in Appy's focus and in quiet hours too (Awake has no settle)
         away = ctx.pose == "other" and not ctx.placed
-        if (in_quiet(self.mood.wall().hour, ctx.quiet) or ctx.calm) and not away:
+        if (self._quiet_now(ctx) or ctx.calm) and not away:
             self._next_idle = None
             return None
         if self._next_idle is None:

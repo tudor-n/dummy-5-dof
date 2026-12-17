@@ -48,6 +48,35 @@ def test_good_boy_lifts_the_score_and_dances_a_varied_dance():
         finally: sv.LIFE_PATH = saved
 
 
+def test_his_own_moves_make_their_sound_and_what_he_is_told_beeps_once():
+    """14 Dec: no sound when he waved, reacted to Appy or moved on his own; only commands said to him beeped. A move
+    of his own (by_life) now plays its gesture's sound, pitched by his mood; a told one (spoken, Appy's order, a Try
+    button) doesn't here, because voice_event / appy_say already beep for it."""
+    import hearing
+    for g in sv.gestures.GESTURES:
+        assert g in sv.LIFE_SOUND, f"{g}: no sound chosen (None for a silent one)"
+        assert sv.LIFE_SOUND[g] is None or sv.LIFE_SOUND[g] in hearing.SOUNDS, (g, sv.LIFE_SOUND[g])
+    async def go():
+        sv.LIFE = _life()
+        for _ in range(4): sv.LIFE.mood.feed("praise")
+        n = len(sv.HEAR.sounds)
+        r, ok = await sv.voice_gesture("wave", by_life=True); assert ok, r
+        assert len(sv.HEAR.sounds) == n + 1 and sv.HEAR.sounds[-1][0] == "hello" and sv.HEAR.sounds[-1][1] > 1.0, sv.HEAR.sounds
+        await _done()
+        r, ok = await sv.voice_gesture("nod", spoken=True); assert ok, r
+        await _done()
+        r, ok = await sv.voice_gesture("shake"); assert ok, r                    # a Try button
+        await _done()
+        assert len(sv.HEAR.sounds) == n + 1, sv.HEAR.sounds
+        r, ok = await sv.voice_gesture("glance", by_life=True); assert ok, r
+        assert sv.HEAR.sounds[-1][0] == "glance", sv.HEAR.sounds
+        await _done()
+    with tempfile.TemporaryDirectory() as d:
+        saved = sv.LIFE_PATH; sv.LIFE_PATH = pathlib.Path(d) / "life_state.json"
+        try: _run(go)
+        finally: sv.LIFE_PATH = saved
+
+
 def test_mode_off_keeps_todays_exact_dance():
     seen, real = [], sv.gestures.plan
     def spy(name, *a, **k): seen.append((name, k.get("frames"), k.get("size"))); return real(name, *a, **k)
@@ -1470,7 +1499,7 @@ def test_a_tease_from_appy_gets_a_reaction_and_a_report():
     async def go():
         _appy_on(); clk = _Clock(); _alive(clk); S.speed = 120.0; _spot("appy", 50.0)
         r = await _appy(sv.appy_say, {"text": "he's such a golden retriever", "intent": "appy_tease"})
-        assert r["ok"] and r["result"] in ("turned his back on you", "shook his head at you", "mocked you"), r
+        assert r["ok"] and r["result"] in [o[1] for o in life.ANSWERS["appy_tease"]], r
         assert sv.life_owns(), "not started as a move of his own"
         task = S.life_task
         assert not _reports()                                                      # reported when it ends
@@ -1480,9 +1509,45 @@ def test_a_tease_from_appy_gets_a_reaction_and_a_report():
         assert e["at"] == "appy" and e["did"] == r["result"] and e["why"] == "you teased him", e
         assert e["mood"]["grudge"] > 0 and e["ok"] is True and e["interrupted"] is False, e
         assert not e.get("refused"), e                                             # only a refusal says refused
+        assert e["round"] == 1 and e["ended"] is False, e                         # Appy may answer it (a rally)
         await asyncio.sleep(0.5)
         assert len(_reports()) == 1, _reports()                                    # once
     _hooked(go, life_mode="dozing", idle_every=600.0)
+
+
+def test_a_rally_appys_reply_to_his_report_is_the_next_round_until_he_ends_it():
+    """Tudor, 14 Dec: "1 dig by appy, 1 reaction by dummy, 1 reaction by appy could go to another by dummy...". Appy's
+    reply_to (the seq of his report) makes the next round, with no 60 s gap; an old or unknown reply_to is a fresh
+    line (the gap); his closer says ended, and a reply to that is fresh again."""
+    saved = dict(life.RALLY_GO_ON)
+    async def go():
+        _appy_on(); clk = _Clock(); _alive(clk); S.speed = 120.0; _spot("appy", 50.0)
+        async def say(intent, reply_to=None):
+            n = len(_reports())
+            body = {"text": "he's such a golden retriever", "intent": intent}
+            if reply_to is not None: body["reply_to"] = reply_to
+            r = await _appy(sv.appy_say, body)
+            if r["result"].startswith("noted"): return r, None
+            t0 = time.time()
+            while len(_reports()) == n and time.time() - t0 < 30: await asyncio.sleep(0.05)
+            return r, _reports()[-1]
+        life.RALLY_GO_ON.update({2: 1.0, 3: 1.0})
+        r, e1 = await say("appy_tease"); assert e1 and e1["round"] == 1 and not e1["ended"], (r, e1)
+        r, e2 = await say("appy_about", reply_to=e1["seq"]); assert e2 and e2["round"] == 2 and not e2["ended"], (r, e2)
+        r, none = await say("appy_tease", reply_to=e1["seq"])                    # an old report: a fresh line, the gap
+        assert none is None and r["result"].startswith("noted"), r
+        r, none = await say("appy_tease", reply_to="7")                          # not a seq: fresh too
+        assert none is None, r
+        r, e3 = await say("appy_praise", reply_to=e2["seq"]); assert e3 and e3["round"] == 3 and not e3["ended"], (r, e3)
+        assert e3["why"] == "you praised him back", e3
+        life.RALLY_GO_ON[4] = 0.0
+        r, e4 = await say("appy_tease", reply_to=e3["seq"])                      # he ends it: a closer
+        assert e4 and e4["round"] == 4 and e4["ended"] is True, (r, e4)
+        assert e4["did"] in [o[1] for o in life.CLOSERS["appy_tease"]], e4
+        r, none = await say("appy_tease", reply_to=e4["seq"])                    # ended: a fresh line again
+        assert none is None and r["result"].startswith("noted"), r
+    try: _hooked(go, life_mode="dozing", idle_every=600.0)
+    finally: life.RALLY_GO_ON.clear(); life.RALLY_GO_ON.update(saved)
 
 
 def test_a_tease_with_a_gate_closed_moves_nothing_and_queues_nothing():
@@ -1715,13 +1780,15 @@ def test_appy_about_with_a_command_phrase_is_never_an_order():
         undo = _planned(plans)
         try:
             r = await _appy(sv.appy_say, {"text": "Dummy could pick up the pliers", "intent": "appy_about"})
-            assert r["cmd"] == "pick" and r["ok"] and r["result"] == "tilted his head at you", r     # talk: a tilt
+            answers = {did: names for names, did, _ in life.ANSWERS["appy_about"]}
+            assert r["cmd"] == "pick" and r["ok"] and r["result"] in answers, r       # talk: a tilt (one of his)
+            did = answers[r["result"]]
             await asyncio.wait([S.life_task], timeout=30)
             r = await _appy(sv.appy_say, {"text": "Dummy could pick up the pliers if he tried", "intent": "appy_about"})
             assert r["ok"] and r["result"].startswith("noted") and _idle(), r      # within its minute: nothing
             await asyncio.sleep(0.3)
         finally: undo()
-        assert [n for n, _, _ in plans] == ["huh"] and S.pick_task is None and S.held is None, plans
+        assert [n for n, _, _ in plans] == list(did) and S.pick_task is None and S.held is None, plans
         r = await _appy(sv.appy_say, {"text": "Dummy, up 5 cm", "intent": "appy_own"})
         assert not r["ok"] and "gestures" in r["result"], r                        # Appy's own move order: as before
     _hooked(go, life_mode="dozing", idle_every=600.0)
@@ -1886,6 +1953,31 @@ def test_a_seq_stops_between_steps_once_the_last_page_has_gone():
             out = task.result()
             assert not out.ok and "no page is open" in out.text, out
             assert [n for n, _, _ in plans] == ["nod"], plans
+        _run(go, life_mode="dozing", idle_every=600.0)
+
+
+def test_debug_no_limits_reaches_a_seqs_check_between_steps():
+    """14 Dec e2e: No limits on, Live switched by hand (the hush), then Appy's dig: the gates let the answer start, but
+    the seq's own check between steps still stopped it ("you touched the controls"). That check follows the debug
+    switches too: No limits drops its hush, no hand check drops its hand; with them off both stop it as before."""
+    for timing, hands, stop in ((False, False, "you touched the controls"), (True, False, "a hand came close"), (True, True, "")):
+        plans = []
+        async def go(timing=timing, hands=hands, stop=stop):
+            clk = _Clock(); _alive(clk); S.speed = 120.0
+            real_hands = sv.life_hands; sv.life_hands = lambda mode: None
+            undo = _planned(plans)
+            try:
+                b = life.Behaviour("seq", ("nod", "shake"), why="test")
+                sv.life_start(b); task = S.life_task
+                assert await _wait(lambda: S.gesture is not None, 5), "no nod"
+                S.debug_timing, S.debug_hands = timing, hands
+                S.manual_at = time.time()                                       # the hush, as a page touch leaves it
+                if timing: S.hand_at = time.time()                              # and a hand seen just now
+                assert await _wait(task.done, 15), "never ended"
+            finally: sv.life_hands = real_hands; undo(); S.debug_timing = S.debug_hands = False
+            out = task.result()
+            if stop: assert not out.ok and stop in out.text and [n for n, _, _ in plans] == ["nod"], (out, plans)
+            else: assert out.ok and [n for n, _, _ in plans] == ["nod", "shake"], (out, plans)
         _run(go, life_mode="dozing", idle_every=600.0)
 
 

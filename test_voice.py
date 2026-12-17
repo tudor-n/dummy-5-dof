@@ -89,7 +89,9 @@ def test_learned_aliases_count():
 def test_personality_reactions():
     for text, cmd in [("Dummy, are you dumb?", "no"), ("Dummy, you stupid", "no"), ("Dummy, are you an idiot", "no"),
                       ("Dummy, good boy!", "praise"), ("Dummy, who's a good boy", "praise"), ("Dummy, well done", "praise"),
-                      ("Dummy, are you awake?", "yes"), ("Dummy, can you hear me", "yes")]:
+                      ("Dummy, are you awake?", "yes"), ("Dummy, can you hear me", "yes"),
+                      ("Dummy, wave at me", "hello"), ("Dummy, wave to me", "hello"), ("Dummy, wave hello", "hello"),
+                      ("Dummy, wave goodbye", "hello"), ("Dummy, say goodbye", "hello"), ("Dummy, wave at Appy", "hello")]:
         assert kind(text) == cmd, f"{text!r} -> {kind(text)}, wanted {cmd}"
 
 
@@ -833,8 +835,8 @@ def test_the_lift_is_chosen_before_the_mood_so_mood_pitch_keeps_its_direction():
         assert tops == sorted(tops), (name, tops)        # a higher mood never comes out lower
 
 
-def test_irritated_and_mocking_are_there_for_later():
-    assert {"irritated", "mocking"} <= set(H.SOUNDS)
+def test_irritated_is_there_for_later():
+    assert "irritated" in H.SOUNDS
 
 
 @contextlib.contextmanager
