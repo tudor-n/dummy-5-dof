@@ -318,6 +318,7 @@ class S:
     live_off_why = None   # why Live last went off, for Appy's "live" event ("link_lost"), until appy_live_tick reads it
     hung_up = None        # (ser, why) from the reader thread: that link was found dead (check_link)
     last_write = 0.0      # when the link was last written to (link_heartbeat)
+    arm_caps = set()      # what the firmware answered to CAPS at connect: {"tone"} = it has a speaker
     engaged = False; unlock = False; creep = None
     pick_task = None
     # finger follow: target is the (x, y, z) last written, pitch the preferred one for the session
@@ -1178,6 +1179,20 @@ def ser_write(data):
     except Exception as e: link_lost(e); return False
     S.last_write = time.time(); return True
 
+def arm_play(line):
+    """A "T f ms ..." sound for the arm's speaker (hearing.Sounds calls this, from any thread).
+    True when it went to the arm; False (no link, or firmware without a speaker) and the caller
+    plays it on the laptop. Writes happen on the event loop only, so a failed one gives the link
+    up there (link_lost), never on the voice thread. From another thread True means "handed to
+    the loop": should the link drop before the loop writes it, that one sound is lost, not moved
+    to the laptop (rare, and the next sound finds the link gone)."""
+    if S.ser is None or "tone" not in S.arm_caps or LOOP is None: return False
+    try: on_loop = asyncio.get_running_loop() is LOOP
+    except RuntimeError: on_loop = False
+    if on_loop: return ser_write(line)
+    LOOP.call_soon_threadsafe(ser_write, line)
+    return True
+
 def link_lost(why):
     """The one way a link is given up: a failed write, or the reader seeing the arm hang up. The UI
     then shows it lost, and reconnect_loop takes over."""
@@ -1607,7 +1622,7 @@ def voice_boot():
         from hearing import Hearing
         try: s = json.loads(VOICE_PATH.read_text())
         except (OSError, ValueError): s = {}
-        HEAR = Hearing(s, log, voice_from_thread, voice_save); HEAR.apply()
+        HEAR = Hearing(s, log, voice_from_thread, voice_save, arm_tone=arm_play); HEAR.apply()
         if HEAR.s["mode"] != "off": log(f"Voice: {voice_mode_text()} (as it was left)")
     except Exception as e:
         HEAR = None; print("Voice disabled:", e)
@@ -2688,6 +2703,8 @@ async def vocab(req):
 STATE_RE = re.compile(rb"S (-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?) "
                       rb"(-?\d+(?:\.\d+)?) (-?\d+(?:\.\d+)?)(?: E([01]))?\r?\n")
 HANDSHAKE_S = 10.0   # how long a freshly opened port gets to answer GET (it resets the ESP32, which then boots)
+CAPS_RE = re.compile(rb"(?:^|\n)K((?: [a-z]+)*)\r?\n")   # the answer to CAPS, a line of its own: "K tone" = a speaker
+CAPS_S = 0.6         # firmware older than CAPS doesn't answer it: wait this long, then assume nothing
 
 def parse_state(buf):
     """The last complete state reply anywhere in buf, as (pose, engaged), or None.
@@ -2723,12 +2740,27 @@ def connect_serial(port, wait=HANDSHAKE_S):
         buf = (buf + ser.read(4096))[-4096:]
         st = parse_state(buf)
         if st:
-            S.engaged = st[1]; S.last_write = time.time()
+            S.engaged = st[1]
+            try: S.arm_caps = read_caps(ser)
+            except Exception:                   # the link died between GET and CAPS: don't leave it open
+                try: ser.close()
+                except Exception: pass
+                raise
+            S.last_write = time.time()          # CAPS was the last write
             start_reader(ser)
             return ser, st[0]
     try: ser.close()
     except Exception: pass
     return None, None
+
+def read_caps(ser, wait=CAPS_S):
+    """Ask the firmware what it can do beyond the basics. Old firmware ignores CAPS: an empty set."""
+    ser.write(b"CAPS\n"); t0 = time.time(); buf = b""
+    while time.time() - t0 < wait:
+        buf = (buf + ser.read(4096))[-4096:]
+        m = CAPS_RE.search(buf)
+        if m: return set(m.group(1).decode().split())
+    return set()
 
 def start_reader(ser):
     """Keep reading the port for as long as it is open. Nothing else reads it after the handshake;
@@ -2746,7 +2778,7 @@ def start_reader(ser):
             if not chunk or time.time() - last < 60: continue
             for ln in chunk.split(b"\n")[1:-1]:  # whole lines only: the ends may be cut
                 txt = ln.decode(errors="replace").strip()
-                if len(txt) > 3 and not txt.startswith("S ") and not txt.startswith("E0") and not txt.startswith("E1"):
+                if len(txt) > 3 and not txt.startswith("S ") and not txt.startswith("K ") and not txt.startswith("E0") and not txt.startswith("E1"):
                     last = time.time()
                     log(f"ESP32 says: {txt[:160]}" + (" - reflash the firmware (./flash.sh)" if "task_wdt" in txt else ""), "warn")
                     break

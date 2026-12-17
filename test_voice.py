@@ -799,6 +799,77 @@ def test_recognition_on_recorded_clips():
     assert len(missed) <= 0.05 * n, f"{len(missed)} misses of {n}"
 
 
+# ------------------------------------------------------------------------------- the arm's speaker
+
+def test_tone_line_is_the_sound_as_a_T_command():
+    line, dur = H.tone_line("wake")
+    assert line == b"T 660 70 0 25 990 90\n", line
+    assert dur == H._tone(H.SOUNDS["wake"])[1]
+
+
+def test_tone_line_carries_pitch_and_tempo():
+    line, dur = H.tone_line("wake", pitch=1.5, tempo=2.0)
+    assert line == b"T 990 35 0 12 1485 45\n", line        # round(), so 12.5 ms -> 12
+    assert dur == H._tone(H.SOUNDS["wake"], pitch=1.5, tempo=2.0)[1]
+
+
+def test_every_sound_fits_the_arms_line_at_any_mood():
+    for name in H.SOUNDS:
+        for p in (0.5, 1.0, 2.0):
+            for t in (0.5, 1.0, 2.0):
+                line, _ = H.tone_line(name, p, t)
+                assert len(line) < 128 and line.count(b" ") // 2 <= 16, (name, p, t, line)
+
+
+def test_low_sounds_are_lifted_for_the_arms_small_speaker():
+    # whole sounds whose top note is under 600 Hz: by a fifth when that's enough, else an octave
+    assert H.tone_line("no")[0] == b"T 600 110 0 40 440 160\n"
+    assert H.tone_line("sad")[0] == b"T 660 220 0 40 588 220 0 40 466 420\n"
+    assert H.tone_line("happy")[0].startswith(b"T 523 90 ")            # has notes above: as written
+
+
+def test_the_lift_is_chosen_before_the_mood_so_mood_pitch_keeps_its_direction():
+    top = lambda name, p: max(int(x) for x in H.tone_line(name, p)[0].split()[1::2])
+    for name in H.SOUNDS:
+        tops = [top(name, p) for p in (0.85, 0.95, 1.0, 1.03, 1.15)]
+        assert tops == sorted(tops), (name, tops)        # a higher mood never comes out lower
+
+
+def test_irritated_is_there_for_later():
+    assert "irritated" in H.SOUNDS
+
+
+@contextlib.contextmanager
+def _no_laptop_player(popen):
+    real_popen, real_which = H.subprocess.Popen, H.shutil.which
+    H.subprocess.Popen = lambda *a, **k: popen.append(a); H.shutil.which = lambda n: "/usr/bin/pw-play"
+    try: yield
+    finally: H.subprocess.Popen, H.shutil.which = real_popen, real_which
+
+
+def test_a_sound_goes_to_the_arm_when_it_takes_it():
+    sent, popen = [], []
+    with _no_laptop_player(popen):
+        s = H.Sounds(arm_tone=lambda b: sent.append(b) or True)
+        assert s.play("ok") == H.tone_line("ok")[1]
+        assert s.play("happy", 1.2, 0.8) == H.tone_line("happy", 1.2, 0.8)[1]
+    assert sent == [H.tone_line("ok")[0], H.tone_line("happy", 1.2, 0.8)[0]] and popen == []
+
+
+def test_a_sound_plays_on_the_laptop_when_the_arm_cant():
+    popen = []
+    with _no_laptop_player(popen):
+        for arm in (None, lambda b: False, lambda b: 1 / 0):
+            popen.clear(); H.Sounds(arm_tone=arm).play("ok")
+            assert len(popen) == 1, arm
+
+
+def test_hearing_hands_its_arm_tone_to_its_sounds():
+    f = lambda b: True
+    h = H.Hearing({}, lambda *a: None, lambda ev: None, lambda s: None, arm_tone=f)
+    assert h.arm_tone is f
+
+
 # ------------------------------------------------------------------------------- runner
 
 def main():

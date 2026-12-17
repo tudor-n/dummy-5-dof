@@ -701,18 +701,39 @@ SOUNDS = {"wake": [(660, 70), (0, 25), (990, 90)],    # heard the name: say the 
           # his own moves (server.LIFE_SOUND): the reactions above, and these. The idle ones are short and soft:
           # the ear is deaf while he beeps (mute_until), so they must not cost Tudor a command
           "perk": [(784, 60), (0, 15), (1175, 100)],                       # a pleased chirp, with the bounce
-          "mock": [(659, 100), (0, 30), (554, 100), (0, 30), (659, 100), (0, 30), (554, 180)],   # "nyah-nyah"
+          "mock": [(784, 220), (0, 30), (659, 160), (0, 30), (880, 160), (0, 30), (784, 220), (0, 30), (659, 320)],  # "nyah-nyah"
           "hmph": [(294, 120), (0, 30), (247, 220)],                       # turning his back
           "yawn": [(523, 140), (494, 140), (440, 180), (392, 320)],        # a sleepy slide down
           "glance": [(698, 40), (0, 25), (784, 40)],                       # idle: a curious little blip
           "fidget": [(587, 35), (0, 20), (659, 35), (0, 20), (587, 35)],  # idle: a fidgety trill
-          "breathe": [(392, 120)]}                                         # idle: a soft low hum
+          "breathe": [(392, 120)],                                         # idle: a soft low hum
+          # not used yet: there for later reactions
+          "irritated": [(622, 70), (0, 40), (622, 70), (0, 40), (622, 70), (0, 60), (466, 280)]}    # "ugh, come ON"
 SOFT = {"glance": 0.08, "fidget": 0.08, "breathe": 0.06}                  # their volume (the rest: _tone's 0.22)
 
 
+ARM_LOW_HZ = 600   # the arm's speaker is small: it can hardly play below this
+
+
+def tone_line(name, pitch=1.0, tempo=1.0):
+    """The sound as a "T f ms ..." line for the arm's speaker (src/audio.c renders it), and its
+    length in seconds, counted exactly as _tone counts it so the mic's self-mute is the same.
+    A sound whose top note is under ARM_LOW_HZ (no, nope, sad, huh) is lifted as a whole: by a
+    fifth when that is enough, else an octave; one with any note above it plays as written, so no
+    melody gets one note moved. The lift is chosen from the sound as written, before the mood's
+    pitch, so a happier Dummy always sounds higher, never a lift-step lower."""
+    parts = SOUNDS[name]
+    top = max(f for f, _ in parts)
+    lift = 1.0 if top >= ARM_LOW_HZ else 1.5 if top * 1.5 >= ARM_LOW_HZ else 2.0
+    line = "T " + " ".join(f"{round(f * lift * pitch)} {round(ms / tempo)}" for f, ms in parts) + "\n"
+    return line.encode(), sum(int(SR * ms / 1000 / tempo) for _, ms in parts) / SR
+
+
 class Sounds:
-    """Earcons on the laptop's speaker, played without waiting."""
-    def __init__(self):
+    """Earcons, played without waiting: on the arm's speaker when arm_tone takes the "T ..." line
+    (server.arm_play: a link, and firmware that has a speaker), else on the laptop's."""
+    def __init__(self, arm_tone=None):
+        self.arm_tone = arm_tone
         self.files, self.player = {}, None
         if sys.platform.startswith("linux"): self.player = shutil.which("pw-play") or shutil.which("paplay")
         d = os.path.join(tempfile.gettempdir(), f"dummy-voice-{os.getuid() if hasattr(os, 'getuid') else 0}")
@@ -737,6 +758,11 @@ class Sounds:
 
     def play(self, name, pitch=1.0, tempo=1.0):
         """Starts the sound and returns its length in seconds (0 if it could not play)."""
+        if self.arm_tone is not None:
+            line, dur = tone_line(name, pitch, tempo)
+            try:
+                if self.arm_tone(line): return dur
+            except Exception: pass
         p, dur = self._file(name, pitch, tempo)
         try:
             if self.player: subprocess.Popen([self.player, p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -755,9 +781,10 @@ class Hearing:
     Settings are a plain dict that save(dict) persists (voice.json)."""
     CLIPS = 20
 
-    def __init__(self, settings, log, on_event, save):
+    def __init__(self, settings, log, on_event, save, arm_tone=None):
         self.s = dict(DEFAULTS); self.s.update({k: v for k, v in (settings or {}).items() if k in DEFAULTS})
         self.log, self.on_event, self.save = log, on_event, save
+        self.arm_tone = arm_tone        # server.arm_play: sounds go to the arm's speaker when it has one
         self.matcher = self._matcher(); self.sounds = None
         self.seg = Segmenter(thr=self.s["vad_threshold"], end_silence=self.s["end_silence"])
         self.q = queue.Queue(maxsize=4)
@@ -907,7 +934,7 @@ class Hearing:
                 self.state_note = f"loading {self.s['model']}"
                 try:
                     r = Recognizer(self.s["model"], self._note); dev = r.load(); self._asr = r; self.device = dev
-                    if self.sounds is None: self.sounds = Sounds()
+                    if self.sounds is None: self.sounds = Sounds(arm_tone=self.arm_tone)
                     self.log(f"Voice: {self.s['model']} ready on the {'GPU' if dev == 'cuda' else 'CPU'}", "ok")
                 except Exception as e:
                     self.error = f"speech model: {type(e).__name__}: {e}"; self.log(f"Voice: {self.error}", "err")
