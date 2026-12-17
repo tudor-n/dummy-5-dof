@@ -696,12 +696,25 @@ SOUNDS = {"wake": [(660, 70), (0, 25), (990, 90)],    # heard the name: say the 
           "bow": [(784, 120), (0, 30), (659, 120), (0, 30), (523, 260)],    # a little curtsey down the scale
           "sad": [(440, 220), (0, 40), (392, 220), (0, 40), (311, 420)],    # the droop
           "huh": [(330, 90), (0, 20), (494, 180)],                         # a puzzled "hm?", with the head tilt
-          "ask": [(523, 80), (0, 30), (659, 80), (0, 30), (880, 140)]}      # say yes or no
+          "ask": [(523, 80), (0, 30), (659, 80), (0, 30), (880, 140)],      # say yes or no
+          # not used yet: there for later reactions
+          "irritated": [(622, 70), (0, 40), (622, 70), (0, 40), (622, 70), (0, 60), (466, 280)],    # "ugh, come ON"
+          "mocking": [(784, 220), (0, 30), (659, 160), (0, 30), (880, 160), (0, 30), (784, 220), (0, 30), (659, 320)]}  # "nyah-nyah"
+
+
+def tone_line(name, pitch=1.0, tempo=1.0):
+    """The sound as a "T f ms ..." line for the arm's speaker (src/audio.c renders it), and its
+    length in seconds, counted exactly as _tone counts it so the mic's self-mute is the same."""
+    parts = SOUNDS[name]
+    line = "T " + " ".join(f"{round(f * pitch)} {round(ms / tempo)}" for f, ms in parts) + "\n"
+    return line.encode(), sum(int(SR * ms / 1000 / tempo) for _, ms in parts) / SR
 
 
 class Sounds:
-    """Earcons on the laptop's speaker, played without waiting."""
-    def __init__(self):
+    """Earcons, played without waiting: on the arm's speaker when arm_tone takes the "T ..." line
+    (server.arm_play: a link, and firmware that has a speaker), else on the laptop's."""
+    def __init__(self, arm_tone=None):
+        self.arm_tone = arm_tone
         self.files, self.player = {}, None
         if sys.platform.startswith("linux"): self.player = shutil.which("pw-play") or shutil.which("paplay")
         d = os.path.join(tempfile.gettempdir(), f"dummy-voice-{os.getuid() if hasattr(os, 'getuid') else 0}")
@@ -726,6 +739,11 @@ class Sounds:
 
     def play(self, name, pitch=1.0, tempo=1.0):
         """Starts the sound and returns its length in seconds (0 if it could not play)."""
+        if self.arm_tone is not None:
+            line, dur = tone_line(name, pitch, tempo)
+            try:
+                if self.arm_tone(line): return dur
+            except Exception: pass
         p, dur = self._file(name, pitch, tempo)
         try:
             if self.player: subprocess.Popen([self.player, p], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
@@ -744,9 +762,10 @@ class Hearing:
     Settings are a plain dict that save(dict) persists (voice.json)."""
     CLIPS = 20
 
-    def __init__(self, settings, log, on_event, save):
+    def __init__(self, settings, log, on_event, save, arm_tone=None):
         self.s = dict(DEFAULTS); self.s.update({k: v for k, v in (settings or {}).items() if k in DEFAULTS})
         self.log, self.on_event, self.save = log, on_event, save
+        self.arm_tone = arm_tone        # server.arm_play: sounds go to the arm's speaker when it has one
         self.matcher = self._matcher(); self.sounds = None
         self.seg = Segmenter(thr=self.s["vad_threshold"], end_silence=self.s["end_silence"])
         self.q = queue.Queue(maxsize=4)
@@ -896,7 +915,7 @@ class Hearing:
                 self.state_note = f"loading {self.s['model']}"
                 try:
                     r = Recognizer(self.s["model"], self._note); dev = r.load(); self._asr = r; self.device = dev
-                    if self.sounds is None: self.sounds = Sounds()
+                    if self.sounds is None: self.sounds = Sounds(arm_tone=self.arm_tone)
                     self.log(f"Voice: {self.s['model']} ready on the {'GPU' if dev == 'cuda' else 'CPU'}", "ok")
                 except Exception as e:
                     self.error = f"speech model: {type(e).__name__}: {e}"; self.log(f"Voice: {self.error}", "err")

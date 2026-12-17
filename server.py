@@ -1606,7 +1606,7 @@ def voice_boot():
         from hearing import Hearing
         try: s = json.loads(VOICE_PATH.read_text())
         except (OSError, ValueError): s = {}
-        HEAR = Hearing(s, log, voice_from_thread, voice_save); HEAR.apply()
+        HEAR = Hearing(s, log, voice_from_thread, voice_save, arm_tone=arm_play); HEAR.apply()
         if HEAR.s["mode"] != "off": log(f"Voice: {voice_mode_text()} (as it was left)")
     except Exception as e:
         HEAR = None; print("Voice disabled:", e)
