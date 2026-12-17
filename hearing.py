@@ -697,7 +697,17 @@ SOUNDS = {"wake": [(660, 70), (0, 25), (990, 90)],    # heard the name: say the 
           "bow": [(784, 120), (0, 30), (659, 120), (0, 30), (523, 260)],    # a little curtsey down the scale
           "sad": [(440, 220), (0, 40), (392, 220), (0, 40), (311, 420)],    # the droop
           "huh": [(330, 90), (0, 20), (494, 180)],                         # a puzzled "hm?", with the head tilt
-          "ask": [(523, 80), (0, 30), (659, 80), (0, 30), (880, 140)]}      # say yes or no
+          "ask": [(523, 80), (0, 30), (659, 80), (0, 30), (880, 140)],      # say yes or no
+          # his own moves (server.LIFE_SOUND): the reactions above, and these. The idle ones are short and soft:
+          # the ear is deaf while he beeps (mute_until), so they must not cost Tudor a command
+          "perk": [(784, 60), (0, 15), (1175, 100)],                       # a pleased chirp, with the bounce
+          "mock": [(659, 100), (0, 30), (554, 100), (0, 30), (659, 100), (0, 30), (554, 180)],   # "nyah-nyah"
+          "hmph": [(294, 120), (0, 30), (247, 220)],                       # turning his back
+          "yawn": [(523, 140), (494, 140), (440, 180), (392, 320)],        # a sleepy slide down
+          "glance": [(698, 40), (0, 25), (784, 40)],                       # idle: a curious little blip
+          "fidget": [(587, 35), (0, 20), (659, 35), (0, 20), (587, 35)],  # idle: a fidgety trill
+          "breathe": [(392, 120)]}                                         # idle: a soft low hum
+SOFT = {"glance": 0.08, "fidget": 0.08, "breathe": 0.06}                  # their volume (the rest: _tone's 0.22)
 
 
 class Sounds:
@@ -708,7 +718,7 @@ class Sounds:
         d = os.path.join(tempfile.gettempdir(), f"dummy-voice-{os.getuid() if hasattr(os, 'getuid') else 0}")
         os.makedirs(d, exist_ok=True)
         for k, parts in SOUNDS.items():
-            data, dur = _tone(parts); p = os.path.join(d, k + ".wav")
+            data, dur = _tone(parts, vol=SOFT.get(k, 0.22)); p = os.path.join(d, k + ".wav")
             with open(p, "wb") as f: f.write(data)
             self.files[k] = (p, dur)
         self.dir, self.variants = d, {}
@@ -719,7 +729,7 @@ class Sounds:
         if pitch == 1.0 and tempo == 1.0: return self.files[name]
         key = (name, pitch, tempo)
         if key not in self.variants:
-            data, dur = _tone(SOUNDS[name], pitch=pitch, tempo=tempo)
+            data, dur = _tone(SOUNDS[name], vol=SOFT.get(name, 0.22), pitch=pitch, tempo=tempo)
             p = os.path.join(self.dir, f"{name}_{pitch}_{tempo}.wav")
             with open(p, "wb") as f: f.write(data)
             self.variants[key] = (p, dur)
