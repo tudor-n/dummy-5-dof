@@ -5,6 +5,8 @@
 //   WIFI                  -> replies "W <off|connecting|up> <ip|-> <paired|unpaired> <ssid>"   (USB only)
 //   WIFI <ssid>\t<pass>   -> join that network from now on; "WIFI -" forgets it               (USB only)
 //   PAIR                  -> replies "P <key, 64 hex>": the WiFi login key, the old one revoked (USB only)
+//   T f1 ms1 [f2 ms2 ...] -> play tones on the arm's speaker (Hz, ms; 0 Hz = gap); cuts off the last (audio.c)
+//   CAPS                  -> replies "K tone": what this firmware can do beyond the above
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -16,6 +18,7 @@
 #include "esp_log.h"
 #include "esp_timer.h"
 #include "net.h"
+#include "audio.h"
 
 static const char *TAG = "ARM";
 
@@ -106,6 +109,10 @@ static void handle_line(char *s, int fd) {
         }
     } else if (s[0] == 'R' && s[1] == ' ') {          // R <bitmask>: cut PWM on those channels
         relaxed = (uint8_t)(atoi(s + 2) & 0x3F); force_push = 1; engaged = 1;
+    } else if (s[0] == 'T' && s[1] == ' ') {          // T f ms [f ms ...]: a sound on the arm's speaker
+        audio_play(s + 2);
+    } else if (strcmp(s, "CAPS") == 0) {               // older firmware ignores this, so no reply = no speaker
+        reply(fd, "K tone\n");
     } else if (strncmp(s, "GET", 3) == 0) {
         char out[96];
         snprintf(out, sizeof(out), "S %.1f %.1f %.1f %.1f %.1f %.1f E%d\n",
@@ -137,6 +144,7 @@ void app_main(void) {
     pca_init(50.0f);
     relaxed = 0x3F;
     pca_push();                         // all channels OFF: servos stay limp until the UI engages them
+    audio_start();
     net_start();                        // after the servos are limp: joining WiFi takes a few seconds
 
     char line[128]; int len = 0;

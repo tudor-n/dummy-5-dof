@@ -12,6 +12,7 @@
 | 220 V → 5 V PSU | **Servo power only.** Must not come from the laptop |
 | USB webcam | Fixed mount, high on the robot's right, pointing down |
 | 4x ArUco 4x4_50 markers, IDs 0-3 | Stuck to the table in front of the base |
+| MAX98357A + 8 Ω speaker | Dummy's sounds, from the arm. I2S class-D amp, powered from the servo PSU's 5 V |
 
 ## Wiring
 
@@ -34,6 +35,30 @@ holding its last command - including a gripper that was squeezing. Keep the serv
 reach. **The grounds must be common** and the servo rail must never be fed from
 USB - six MG996R under load will brown out the ESP32 and the symptom looks like random
 joint jumps, not like a power problem.
+
+### The speaker
+
+Dummy's sounds play from a speaker on the arm, so they come from where he is, wherever the
+laptop is:
+
+```
+MAX98357A           ESP32 (30-pin DevKit V1: the row with EN and VIN,
+  LRC   ──[1 kΩ]──  GPIO25   8th pin from the USB end)
+  BCLK  ──[1 kΩ]──  GPIO26   7th
+  DIN   ──[1 kΩ]──  GPIO27   6th
+  VIN, GND ───────  servo PSU 5 V, as a twisted pair; 470 µF across VIN/GND at the amp
+  GAIN, SD          unconnected (9 dB, amp on)
+  + / −  ─────────  8 Ω speaker
+```
+
+- The amp takes its power from the servo PSU (it must stay under 5.5 V; this one reads 5.1 V),
+  not from the ESP32 or the phone charger. Its GND goes to the PSU only: the I2S lines take their
+  reference through the common ground at the PCA9685, and a second GND wire to the ESP32 would
+  make a loop.
+- The 1 kΩ resistors keep the ESP32 from feeding the amp through its input diodes while the
+  servo PSU is switched off. With the PSU off the arm is silent (the server can't tell).
+- More volume, if it's ever needed: GAIN to GND is +3 dB, GAIN through 100 kΩ to GND +6 dB. A box
+  behind the speaker helps more than either, mostly on low notes.
 
 ## Geometry
 
@@ -153,6 +178,12 @@ intelligence is in `server.py`, so it can be changed without reflashing.
 | `WIFI` | Replies `W <off\|connecting\|up> <ip\|-> <paired\|unpaired> <ssid>`. USB only |
 | `WIFI <ssid><TAB><password>` | Join that network now and at every boot; `WIFI -` forgets it. USB only |
 | `PAIR` | Replies `P <64 hex>`, a new WiFi login key; the old one is revoked. `P -` with no network. USB only |
+| `T f ms [f ms ...]` | Plays tones on the arm's speaker: Hz and ms, `0` Hz a gap, up to 16 pairs. A new `T` cuts off the one playing. No reply |
+| `CAPS` | Replies `K tone`. Firmware older than the speaker doesn't answer, and the server then plays sounds on the laptop |
+
+The speaker is small and has no box, so it can hardly play below ~600 Hz. A sound whose highest
+tone is under 600 Hz is lifted as a whole on the arm: by a fifth if that is enough (sad, huh), else
+by an octave (no, nope). Sounds with any tone above it play as written, so no melody is bent.
 
 Moving a channel wakes it from the relaxed state automatically.
 
