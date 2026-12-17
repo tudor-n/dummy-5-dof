@@ -51,8 +51,9 @@ MAX98357A           ESP32-WROOM
   renders sines with the same envelope as `hearing.py:_tone` (ramp = min(n/4, 8 ms)) at a fixed
   amplitude constant, then writes silence/stops. Command parsing only copies the tone list to
   the task (queue/notify); it never blocks on I2S.
-- `GET` reply gains a capability token (e.g. `S <a0..a5> E<engaged> T`) so the server can tell
-  firmware that knows `T`. Old servers must keep parsing the reply.
+- New query `CAPS`, answered `K tone`. Old firmware ignores it (no reply), so the server can tell
+  firmware that knows `T`. The `GET` reply is **not** changed: the desktop app runs `master`, whose
+  `STATE_RE` requires the line to end right after `E0|E1`, so a token there would stop it connecting.
 
 **Server (`hearing.py` `Sounds`, `server.py`, `armlink.py` as needed):**
 - `Sounds.play(name, pitch, tempo)` builds the tone list with pitch and tempo applied (the
@@ -62,12 +63,11 @@ MAX98357A           ESP32-WROOM
 - The arm link write must be safe from the recognise thread (the servo stream writes on the
   server loop) — route it through whatever the server already uses to send lines to the arm.
 
-**Docs:** HARDWARE.md — BOM line, wiring above, `T` in the serial protocol table, the GET token.
+**Docs:** HARDWARE.md — BOM line, wiring above, `T` and `CAPS` in the serial protocol table.
 
 ## Left to the builder
 
 - Exact sample rate, buffer sizes, task priority/core, amplitude constant (tuned by ear after flashing).
-- Whether `T`'s capability is cached at connect or read from each `GET`.
 - Tests: tone list from name/pitch/tempo, `T` line formatting, fallback to laptop with no arm /
   old firmware. Firmware verified by `./flash.sh` build, then on the bench.
 - Work happens on `feat/arm-speaker`, branched from `master`.
