@@ -314,6 +314,7 @@ class S:
     debug_timing = False  # debug "No limits" (the Personality page; memory only, so off at every restart): no hush,
                           # no gaps between Appy reactions, quick idle moves, no quiet hours (life.Ctx.no_gaps)
     debug_hands = False   # and, a second step on top of it, no hand check: he moves with a hand in view. STOP still works
+    appy_rally = None     # his latest report answering Appy's talk: {seq, round, ended, t} (rally_round)
     live_off_why = None   # why Live last went off, for Appy's "live" event ("link_lost"), until appy_live_tick reads it
     hung_up = None        # (ser, why) from the reader thread: that link was found dead (check_link)
     last_write = 0.0      # when the link was last written to (link_heartbeat)
@@ -2244,9 +2245,11 @@ def life_report(b, ok):
     if not r or b.reported: return
     b.reported = True
     did = r.get("did", "") if ok else f"{r.get('did', '')}, but was stopped partway"
-    APPY.push("report", did=did, why=r.get("why", ""), at=r.get("at", "appy"),
-              mood=LIFE.mood_brief() if LIFE is not None else None, ok=bool(ok), interrupted=not ok,
-              **({"refused": True} if r.get("refused") else {}))
+    rally = {k: r[k] for k in ("round", "ended") if k in r}     # an answer to Appy's talk: the exchange's round
+    ev = APPY.push("report", did=did, why=r.get("why", ""), at=r.get("at", "appy"),
+                   mood=LIFE.mood_brief() if LIFE is not None else None, ok=bool(ok), interrupted=not ok,
+                   **({"refused": True} if r.get("refused") else {}), **rally)
+    if rally: S.appy_rally = {"seq": ev["seq"], "round": r["round"], "ended": bool(r["ended"]) or not ok, "t": time.time()}
 
 async def life_seq(b):
     """life_seq_steps(b), and then its report for Appy (R3: here, once, however it ends: a cancel in the rise or
@@ -2419,12 +2422,21 @@ async def life_presence(body):
     """APPY_ON_PRESENCE: where Tudor is reaches Life, which keeps a place event for its next step (life_tick)."""
     if LIFE is not None: LIFE.presence(body)
 
+RALLY_REPLY_S = 45.0     # Appy's reply_to counts as the same exchange this long after his report
+
+def rally_round(reply_to):
+    """The round this line from Appy is: the next one when it answers his latest report (reply_to = its seq), soon
+    enough and not ended; else 1, a fresh line (its gap applies). An old reply_to, a wrong one or none: fresh."""
+    r = S.appy_rally
+    if r is None or reply_to != r["seq"] or r["ended"] or time.time() - r["t"] > RALLY_REPLY_S: return 1
+    return r["round"] + 1
+
 async def life_appy_said(text, intent, m):
     """APPY_ON_UNMATCHED: Appy's dig, praise or line about him (never an order, whatever it says). Life decides the
     answer; it moves only as a move of his own, through life_gates(): with a gate closed it is dropped, not queued."""
     if LIFE is None or intent not in APPY_TALK_INTENTS: return None
     why = "life crashed" if S.life_why == "life crashed" else life_gates(time.time())   # no move of his own then
-    b = LIFE.appy(intent, life_ctx(why)); life_save()       # the mood hears it, dry run or not
+    b = LIFE.appy(intent, life_ctx(why), round=rally_round(m.get("reply_to"))); life_save()   # the mood hears it, dry run or not
     if HEAR is not None and HEAR.s["dry_run"]:               # Tudor testing the link: nothing moves, as for orders
         log(f'Appy ({intent}): "{text}" -> not done: dry run')
         return "not done: DUMMY's voice is in dry run (his voice settings)", False
@@ -2432,7 +2444,9 @@ async def life_appy_said(text, intent, m):
         life_start(b)
         r = b.report["did"] if b.report else b.why
     else: r = f"noted (grudge now {LIFE.mood.grudge_now():.2f})"
-    log(f'Appy ({intent}): "{text}" -> {r}')
+    rr = b.report if b is not None and not why and b.report else {}
+    tag = f" [rally round {rr['round']}{', he ends it' if rr.get('ended') else ''}]" if rr.get("round", 1) > 1 else ""
+    log(f'Appy ({intent}): "{text}" -> {r}{tag}')
     return r, True
 
 def life_rise_and(b):
@@ -2825,6 +2839,8 @@ async def appy_say(req):
     if intent is not None and not isinstance(intent, str):      # (0 or false: not something Appy meant, nor Tudor)
         return _appy_json({"ok": False, "kind": "error", "id": None, "pending": False, "result": "intent must be a string"}, 400)
     intent = (intent or "tudor_asked")[:40]                     # none, null or "": Tudor's request relayed
+    reply_to = b.get("reply_to")                                # the seq of his report this answers (a rally)
+    if isinstance(reply_to, bool) or not isinstance(reply_to, int): reply_to = None   # anything else: a fresh line
     try: (text + intent).encode("utf-8")
     except UnicodeEncodeError:                                  # a lone surrogate: turned away before anything starts
         return _appy_json({"ok": False, "kind": "error", "id": None, "pending": False, "result": "text and intent must be valid Unicode"}, 400)
@@ -2839,7 +2855,7 @@ async def appy_say(req):
         m = {**m, "kind": "unknown", "cmd": None, "refused_cmd": m.get("cmd")}
     if m["kind"] != "command" and intent != "tudor_asked" and APPY_ON_UNMATCHED is not None:
         # not a command, but Appy meant something by it (a tease, praise): DUMMY's personality answers
-        r = await APPY_ON_UNMATCHED(text, intent, m)
+        r = await APPY_ON_UNMATCHED(text, intent, {**m, "reply_to": reply_to})
         if r is not None: return _appy_json({**base, "ok": bool(r[1]), "result": r[0]})
     if m.get("refused_cmd"):
         return _appy_json({**base, "ok": False, "result": "not an order: Appy's own words"
