@@ -7,6 +7,7 @@ hot-plugged: junk and watchdog reports first, the state reply somewhere inside t
 The WiFi tests run it against a fake arm on a localhost TCP socket, login included, as
 server.py --wifi reaches it.
 """
+import asyncio
 import hashlib
 import hmac
 import os
@@ -23,8 +24,8 @@ import server as S
 
 class FakePort:
     """Plays chunks back from read(); `answer` is appended after the first GET once `delay` has passed."""
-    def __init__(self, chunks=(), answer=b"", delay=0.0):
-        self.chunks = list(chunks); self.answer = answer; self.delay = delay
+    def __init__(self, chunks=(), answer=b"", delay=0.0, caps=b""):
+        self.chunks = list(chunks); self.answer = answer; self.delay = delay; self.caps = caps
         self.t0 = time.time(); self.writes = []; self.closed = False; self.sent = False
 
     def read(self, n):
@@ -32,6 +33,8 @@ class FakePort:
         if self.chunks: return self.chunks.pop(0)
         if self.answer and not self.sent and b"GET\n" in self.writes and time.time() - self.t0 >= self.delay:
             self.sent = True; return self.answer
+        if self.caps and b"CAPS\n" in self.writes:
+            c, self.caps = self.caps, b""; return c
         time.sleep(0.01); return b""
 
     def write(self, b): self.writes.append(b)
@@ -78,6 +81,51 @@ def test_handshake_waits_for_a_late_answer_and_resends_get():
     assert pose == [1, 2, 3, 4, 5, 6] and S.S.engaged is True
     assert fake.writes.count(b"GET\n") >= 2
     fake.close()
+
+
+def test_handshake_reads_what_the_firmware_can_do():
+    fake = FakePort(answer=REPLY, caps=b"K tone\n")
+    ser, pose = connect(fake)
+    assert ser is fake and S.S.arm_caps == {"tone"}
+    fake.close()
+
+
+def test_old_firmware_without_caps_still_connects_and_has_no_tone():
+    S.S.arm_caps = {"tone"}                 # left over from an earlier link
+    fake = FakePort(answer=REPLY)
+    t = time.time(); ser, pose = connect(fake)
+    assert ser is fake and pose == [90.0, 16.0, 10.0, 72.0, 90.0, 100.0]
+    assert S.S.arm_caps == set() and time.time() - t < 2.0
+    fake.close()
+
+
+def test_arm_play_needs_a_link_and_tone_firmware():
+    fake = FakePort(); S.S.ser = fake; S.LOOP = asyncio.new_event_loop()
+    try:
+        S.S.arm_caps = set(); assert S.arm_play(b"T 660 70\n") is False
+        S.S.ser = None; S.S.arm_caps = {"tone"}; assert S.arm_play(b"T 660 70\n") is False
+        assert fake.writes == []
+    finally: S.LOOP.close(); S.LOOP = None; S.S.ser = None; S.S.arm_caps = set()
+
+
+def test_arm_play_from_another_thread_writes_on_the_loop():
+    fake = FakePort(); S.S.ser = fake; S.S.arm_caps = {"tone"}
+    loop = asyncio.new_event_loop(); S.LOOP = loop; got = []
+    try:
+        t = threading.Thread(target=lambda: got.append(S.arm_play(b"T 660 70\n"))); t.start(); t.join()
+        assert got == [True] and fake.writes == []          # nothing written from the thread
+        loop.run_until_complete(asyncio.sleep(0.05))
+        assert fake.writes == [b"T 660 70\n"]
+    finally: loop.close(); S.LOOP = None; S.S.ser = None; S.S.arm_caps = set()
+
+
+def test_arm_play_on_the_loop_writes_at_once():
+    fake = FakePort(); S.S.ser = fake; S.S.arm_caps = {"tone"}
+    loop = asyncio.new_event_loop(); S.LOOP = loop
+    async def go(): return S.arm_play(b"T 660 70\n")
+    try:
+        assert loop.run_until_complete(go()) is True and fake.writes == [b"T 660 70\n"]
+    finally: loop.close(); S.LOOP = None; S.S.ser = None; S.S.arm_caps = set()
 
 
 def test_no_answer_closes_the_port_and_reports_none():
