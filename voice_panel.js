@@ -182,7 +182,7 @@
     each(SPOTS, function (n, i) { o += B('vsp', 'vspot', 117 + i * 55, 348, 50, n[1], ' id="vsp_' + n[0] + '" data-n="' + n[0] + '"'); });
     return '  ' + o;
   }
-  var FOOT = 'Needs Live on. STOP ends gestures. Save each spot from the perch, markers in view; hold one to clear it.';
+  var FOOT = 'Needs Live on. STOP ends gestures. Save each spot from the perch; hold one to clear it.';
   var SPOTS = [['desk', 'Desk'], ['appy', 'Appy'], ['bench', 'Bench'], ['door', 'Door']];
   var TRY = [['nod', 'Nod'], ['shake', 'Shake'], ['dance', 'Dance'], ['wave', 'Wave'], ['bow', 'Bow'], ['huh', 'Huh?'], ['sad', 'Sad']];
   function tryButtons() { var o = ''; each(TRY, function (g, i) { o += B('', 'vgest', 60 + i * 84, 52, 78, g[1], ' data-g="' + g[0] + '"'); }); return o; }
@@ -202,10 +202,9 @@
     '  <div id="vclap" class="x vrow" data-a="vclap" style="left:178px;top:2px;width:150px"><span class="vrl">Gripper clap</span><span class="sw s2" style="right:0;top:9px"><i></i></span></div>',
     // testing: his own moves every 20-40 s, to watch him and Appy without long waits (only the timing changes)
     '  <div id="vchat" class="x vrow" data-a="vchat" style="left:340px;top:2px;width:144px"><span class="vrl">Chatty test</span><span class="sw s2" style="right:0;top:9px"><i></i></span></div>',
-    // debugging life and Appy: no hush, no gaps, no quiet hours (memory only: off at every restart). The hand check is a
-    // second step, shown only under it, and takes two taps to switch off; the footnote turns into a red banner meanwhile
+    // debugging life and Appy: no hush, no gaps, no quiet hours (memory only: off at every restart); the footnote turns
+    // into a red banner meanwhile
     '  <div id="vdbg" class="x vrow" data-a="vdbg" style="left:496px;top:2px;width:152px"><span class="vrl">No limits</span><span class="sw s2" style="right:0;top:9px"><i></i></span></div>',
-    '  <div id="vdbgh" class="x tl" data-a="vdbgh" style="right:16px;top:100px;height:24px;line-height:24px;display:none"></div>',
     '  <div class="x lb" style="left:16px;top:66px">Try</div>',
     '  ' + tryButtons(),
     '  <div id="vglast" class="x vcv" style="left:60px;top:102px;width:588px;height:22px;font-size:13px;line-height:22px;overflow:hidden;white-space:nowrap"></div>',
@@ -272,12 +271,8 @@
   act('vper', { tap: function () { set('personality', !(VS && VS.settings.personality)); } });
   act('vclap', { tap: function () { set('dance_clap', !(VS && VS.settings.dance_clap)); } });
   act('vchat', { tap: function () { set('chatty', !(VS && VS.settings.chatty)); } });
-  function dbg() { return (VS && VS.debug) || { timing: false, hand_check: true }; }
+  function dbg() { return (VS && VS.debug) || { timing: false }; }
   act('vdbg', { tap: function () { send({ type: 'debug', timing: !dbg().timing }); } });
-  act('vdbgh', { tap: function (e) {      // off takes a second tap (A.twice); back on is one
-    if (!dbg().hand_check) send({ type: 'debug', hand_check: true });
-    else A.twice(e, function () { send({ type: 'debug', hand_check: false }); });
-  } });
   act('vconf', { tap: function () { set('pick_confirm', !(VS && VS.settings.pick_confirm)); } });
   act('vlife', { tap: function (e) { set('life_mode', e.getAttribute('data-m')); } });
   act('vqh', { tap: function (e) {
@@ -457,14 +452,9 @@
     if (SL.idle_every.drag == null) txt($('vlidl'), fast || 'about every ' + Math.round(ie) + ' s');
     A.cls($('vlidl'), 'x' + (fast ? ' vcv a' : ' m'));     // the test mode is on: in amber, in place of the interval
     tog($('vchat'), 'on', !!cf.chatty);
-    var D = dbg(), noh = D.timing && !D.hand_check;
+    var D = dbg();
     tog($('vdbg'), 'on', !!D.timing);
-    show($('vdbgh'), !!D.timing);
-    if (!$('vdbgh')._arm) txt($('vdbgh'), noh ? 'Hand check: OFF' : 'Hand check: on');   // not over A.twice's "Tap again"
-    $('vdbgh').style.color = noh ? '#ff6a5c' : '';
-    $('vglast').style.width = D.timing ? '400px' : '588px';
-    txt($('vfoot'), noh ? 'DEBUG: NO HAND CHECK, he moves with your hand in view. No limits on. STOP still works. Off at restart.'
-      : D.timing ? 'DEBUG: No limits (no hush, no gaps, no quiet hours). STOP still works. Off at restart.' : FOOT);
+    txt($('vfoot'), D.timing ? 'DEBUG: No limits (no hush, no gaps, no quiet hours). STOP still works. Off at restart.' : FOOT);
     $('vfoot').style.color = D.timing ? '#ff6a5c' : '';      // red while any limit is off
     txt($('vqfv'), two(cf.quiet_from == null ? 0 : cf.quiet_from)); txt($('vqtv'), two(cf.quiet_to == null ? 0 : cf.quiet_to));
     var sc = on ? Math.max(-1, Math.min(1, L.score)) : 0, hw = Math.round(Math.abs(sc) * 85);

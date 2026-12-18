@@ -313,7 +313,6 @@ class S:
     clients = set(); port = None; link_err = None   # link_err: why the last reconnect failed
     debug_timing = False  # debug "No limits" (the Personality page; memory only, so off at every restart): no hush,
                           # no gaps between Appy reactions, quick idle moves, no quiet hours (life.Ctx.no_gaps)
-    debug_hands = False   # and, a second step on top of it, no hand check: he moves with a hand in view. STOP still works
     appy_rally = None     # his latest report answering Appy's talk: {seq, round, ended, t} (rally_round)
     live_off_why = None   # why Live last went off, for Appy's "live" event ("link_lost"), until appy_live_tick reads it
     hung_up = None        # (ser, why) from the reader thread: that link was found dead (check_link)
@@ -337,14 +336,12 @@ class S:
     gesture_home = None   # the pose it started from and returns to
     gesture_speed = 120.0
     life_move = False     # the running gesture was his own idea (life.py), not a command
-    life_task = None      # the voice task that is his own move (life_owns()), so a hand stops only that
+    life_task = None      # the voice task that is his own move (life_owns()), so life going off stops only that
     life_why = ""         # why life isn't moving on his own now ('' = it may), for the page
-    life_resume = False   # a hand stopped him mid-move: ease back to the perch once it has gone
     life_placed = False   # a person put the arm where it is (manual or spoken move): Dozing won't settle from there
     rise_task = None      # a spoken reaction getting up off the desk first (life_rise_and): voice_cancel() holds it
     life_fed = {}         # ("ear" or "relay", cmd) -> when that ear's hearings of cmd fed the mood, not yet paired (life_feeds)
     manual_at = 0.0       # the last page message that took the arm over (follow_breaks): life hushes after it
-    hand_at = 0.0         # the last time the hand check saw a hand
     gesture_last = ""     # what the last gesture did, for the Personality page
     voice_ptt = 0.0       # push-to-talk deadline while the Voice tab's button is held; the client resends every 100 ms
     slow = 0.0            # deg/s cap while park() comes down onto the desk (0 = the speed slider alone)
@@ -845,7 +842,7 @@ LOW_OVER_REST_MM = 15.0    # a tool this close (sideways) above the rest pose is
 
 def low_over_rest():
     """The tool low over the rest pose: below the top of rest_approach()'s line and next to it, where a
-    rise or a settle stopped part way (STOP, a hand) leaves him. rise() gets up from anywhere on that line."""
+    rise or a settle stopped part way (STOP) leaves him. rise() gets up from anywhere on that line."""
     rest, _ = rest_servos(); path = rest_approach(rest)
     if not path: return False
     top = fk(path[0] + [90.0, 90.0], S.cfg)[0][-1][2]
@@ -891,7 +888,7 @@ def perch_ok():
     return True
 
 async def ease_back():
-    """After a hand stopped him mid-move: back to the perch, slowly. Low over the rest pose (a rise or a
+    """Back to the perch from a look toward a spot (life's "back"), slowly. Low over the rest pose (a rise or a
     settle cut short) it goes back up the way rise() does; anywhere else, straight over."""
     rest, _ = rest_servos(); path = rest_approach(rest)
     if path and fk(S.tgt, S.cfg)[0][-1][2] < fk(path[0] + [90.0, 90.0], S.cfg)[0][-1][2] - 1.0: return await rise()
@@ -1061,7 +1058,7 @@ def follow_on():
         return no(f"finger tracking could not load ({type(e).__name__}: {e})")
     ok, why = HT.available()
     if not ok: return no(why)
-    FC.reset(time.time()); HT.on_obs = FC.feed; HT.hz = TRACK_HZ     # life's hand check may have it at a few Hz
+    FC.reset(time.time()); HT.on_obs = FC.feed; HT.hz = TRACK_HZ
     try: HT.start()
     except Exception as e: return no(f"the hand tracker did not start ({e})")
     # Fixed for the session so the wrist does not wave around as the finger moves.
@@ -1079,9 +1076,7 @@ def follow_off(why, lvl="warn"):
     if not S.follow: return
     S.follow = False
     try:
-        if HT is not None:      # life's hand check keeps it, at a few frames a second
-            if LIFE is None or life_mode() == "off": HT.stop()
-            else: HT.hz = LIFE_HAND_HZ
+        if HT is not None: HT.stop()
     except Exception as e: print("hand tracker stop:", e)
     if FC is not None: FC.reset()
     S.follow_state, S.follow_status, S.follow_target, S.follow_clamped = 'idle', '', None, False
@@ -1441,13 +1436,11 @@ async def handle(ws, m):
             # so nothing jumps), then the arm travels to the start pose under the speed limit, gripper braked
             S.tgt = list(START_POSE); S.tgt[5] = S.cur[5] = 90.0
             S.tool = tool_from_tgt(); await broadcast(S.tool)
-    elif t == "debug":         # Personality > No limits {timing, hand_check}: debugging life and Appy without the waits
+    elif t == "debug":         # Personality > No limits {timing}: debugging life and Appy without the waits
         timing = bool(m.get("timing", S.debug_timing))
-        hands = timing and not m.get("hand_check", not S.debug_hands)   # it goes off only on top of No limits
-        if (timing, hands) != (S.debug_timing, S.debug_hands):
-            S.debug_timing, S.debug_hands = timing, hands
-            if hands: log("DEBUG: NO HAND CHECK - he moves on his own with your hand in view. STOP still works.", "err")
-            elif timing: log("Debug: No limits ON - no hush, no gaps, no quiet hours (off at restart)", "warn")
+        if timing != S.debug_timing:
+            S.debug_timing = timing
+            if timing: log("Debug: No limits ON - no hush, no gaps, no quiet hours (off at restart)", "warn")
             else: log("Debug: No limits OFF - every limit is back", "ok")
     elif t == "live" and m.get("on") and link_down():
         # nothing to drive: Live on here would move a model of the arm, and Appy, life and gestures with it
@@ -1469,9 +1462,6 @@ async def handle(ws, m):
         log(f"No such spot: {str(m.get('name'))[:40]!r}", "warn")
     elif t == "setspot" and S.limp & 0x0F:
         log("Spot not saved: an arm joint is relaxed, so its target is not where it is. Wake it and jog it there first.", "warn")
-    elif t == "setspot" and not markers_seen():
-        # facing it, life would hold still (it can't see hands there) and never ease back
-        log(f'Spot "{m["name"]}" not saved: the camera can\'t see his markers here', "warn")
     elif t in ("setzero", "flip", "setlim", "links", "setrest", "setperch", "setspot", "clearspot"):
         if t == "setzero":
             i = int(m["joint"]); S.cfg["joints"][i]["zero"] = round(S.tgt[i], 1)
@@ -1653,7 +1643,7 @@ def voice_status():
     a = S.voice_ask
     vs["ask"] = {"what": a["what"], "left": round(max(0.0, a["until"] - time.time()), 1)} if a else None
     vs["life"] = None
-    vs["debug"] = {"timing": S.debug_timing, "hand_check": not S.debug_hands}
+    vs["debug"] = {"timing": S.debug_timing}
     if LIFE is not None:        # his mood, for the Personality page; why = what keeps him still ('' = he may move)
         try:
             vs["life"] = LIFE.snapshot(life_ctx(S.life_why)); vs["life"]["events"] = vs["life"]["events"][:5]; vs["life"]["why"] = S.life_why
@@ -1957,8 +1947,8 @@ async def voice_act(cmd, say, arg=None, ev=None):
         voice_cancel(); await handle(VOICE, {"type": "stop"}); return "stopped", True
     if cmd in ("confirm", "cancel"): return voice_answer(cmd == "confirm")
     own = ev is not None and ev.get("intent") == "appy_own" and (cmd in GESTURE_FOR or cmd == "trick")
-    if own and not HEAR.s["dry_run"]:   # Appy's own idea: never with a hand in view, and a hand stops it (as his own
-        why = appy_own_gate(time.time())    # moves); checked before the "no" below, so it never answers Tudor's yes
+    if own and not HEAR.s["dry_run"]:   # Appy's own idea: only while life runs, as his own moves; checked before
+        why = appy_own_gate(time.time())    # the "no" below, so it never answers Tudor's yes
         if why:
             if LIFE is not None:            # for the page's Appy log: his order, and what held him
                 g = LIFE.mood.grudge_now(); LIFE.note_appy("appy_own", ev.get("text", ""), None, [why], g, g)
@@ -1975,11 +1965,9 @@ async def voice_act(cmd, say, arg=None, ev=None):
         r = await life_react(cmd, intent=ev.get("intent") if ev else None, text=ev.get("text", "") if ev else "")
         t = S.voice_task
         if own and r[1] and t is not before and t is not None and not t.done():
-            S.life_task = t; S.life_move = True     # watched as his own: life_tick halts it for a hand, then eases back
+            S.life_task = t; S.life_move = True     # watched as his own: life_tick stops it if life goes off
         return r
-    if fn is not None:
-        S.life_resume = False                              # what he is told wins over easing back to the perch
-        if LIFE is not None: LIFE.touch()                  # any real command is company
+    if fn is not None and LIFE is not None: LIFE.touch()   # any real command is company
     if fn is None: return f"unknown command {cmd!r}", False
     # refused rather than queued: with Live off the target would wait, and the arm would jump when Live goes on
     if "L" in flags and not S.live: return "refused: Live is off", False
@@ -2100,19 +2088,16 @@ def life_chatty():
 
 # ---- life: moving on his own ----
 # Life (life.py) decides; the server decides whether it may. A move of his own starts only when every gate in
-# life_gates() holds, runs as S.voice_task (so STOP, manual control, another command, follow, voice off, the
-# link or the last page going cancel it), and a hand coming into the camera's view stops it where it is.
+# life_gates() holds, and runs as S.voice_task (so STOP, manual control, another command, follow, voice off, the
+# link, the last page going or life going off cancel it). None of it needs the camera: working on or with him,
+# Tudor turns life off.
 LIFE_HUSH_S = 30.0       # no moves of his own this long after someone used the controls
-LIFE_HAND_HZ = 5.0       # the hand check's rate while follow is off (follow runs it at finger.TRACK_HZ)
-HAND_STALE_S = 1.0       # the hand check's newest look older than this: it can't see
-HAND_CLEAR_S = 3.0       # a hand gone this long no longer holds him still
-LIFE_HT_WHY = ""         # why the hand check could not be started (logged once, retried at the next restart)
 _LIFE_ERR = ""
 
 def life_hush():
-    """A page took the arm over: no moves of his own for LIFE_HUSH_S, no easing back, and it is company.
+    """A page took the arm over: no moves of his own for LIFE_HUSH_S, and it is company.
     Where it leaves the arm, a person put it: Dozing won't settle from there (life_placed)."""
-    S.manual_at = time.time(); S.life_resume = False; S.life_placed = True
+    S.manual_at = time.time(); S.life_placed = True
     if LIFE is not None: LIFE.touch()
 
 def life_owns():
@@ -2126,25 +2111,6 @@ def life_pose():
     if max(abs(a - b) for a, b in zip(S.tgt[:5], perch_servos())) <= 1.0: return "perch"
     return "other"
 
-def life_sight(now):
-    """What the hand check sees now: 'blind' (no camera or tracker, it failed, or its newest look is
-    stale), 'hand' (and S.hand_at is now), 'away' (no hand, but the camera can't see the arm's markers:
-    turned away, say to Appy's whiteboard, so no hand near the arm would be seen), or ''."""
-    if V is None or HT is None or getattr(HT, "error", "") or not getattr(HT, "running", False): return "blind"
-    try:
-        ob = HT.latest
-        if ob is None or now - ob.t > HAND_STALE_S: return "blind"
-        hand = bool(ob.hand)
-    except Exception: return "blind"
-    if hand: S.hand_at = now; return "hand"
-    return "" if markers_seen() else "away"
-
-def markers_seen():
-    """The camera sees the markers around the arm, so it would see a hand near it (life_sight's 'away' if not)."""
-    if V is None: return False
-    try: return bool(V.pose_health()[0])
-    except Exception: return False         # unknown is not safe
-
 def life_gates(now):
     """'' when he may start a move of his own, else the first reason he may not."""
     why = gesture_check()      # personality, Live, a pick, a relaxed arm joint
@@ -2155,34 +2121,27 @@ def life_gates(now):
     if S.held: return "holding something"
     if S.voice_task and not S.voice_task.done(): return "busy"
     if S.creep or max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) > 1.0: return "the arm is moving"
-    return life_near(now)
+    return life_hushed(now)
 
-def life_near(now):
-    """The part of life_gates() about Tudor's hands: '' when no hand is near and the check could see one."""
-    if now - S.manual_at < LIFE_HUSH_S and not S.debug_timing: return "you touched the controls"
-    if S.debug_hands: return ""         # debug: no hand check (and so no "blind" or "away" either)
-    seen = life_sight(now)
-    if seen == "blind": return "can't see hands"
-    if seen == "away": return "the camera can't see the markers around him"
-    if seen == "hand" or now - S.hand_at < HAND_CLEAR_S: return "a hand is in view"
-    return ""
+def life_hushed(now):
+    """The hush after the controls (LIFE_HUSH_S; never in debug "No limits"): its reason, or ''."""
+    return "you touched the controls" if now - S.manual_at < LIFE_HUSH_S and not S.debug_timing else ""
 
 def appy_own_gate(now):
-    """Why a move of Appy's own idea (appy_own) may not start now, or ''. Appy never moves the arm near Tudor's
-    hands: as with his own moves, not with a hand in view, nor blind, nor in the hush after the controls; and only
-    while life runs (life_tick is what stops it when a hand comes, so without it nothing would). Never while he
+    """Why a move of Appy's own idea (appy_own) may not start now, or ''. As with his own moves: only while life
+    runs (Tudor turns it off to work on or with him) and not in the hush after the controls. Never while he
     holds something (a dance or a mock opens the gripper), while a pick waits for Tudor's yes (Appy's joke must
     not answer it), from a pose a person put him in (life_placed, off the perch: it stays set), while follow is on
     (Tudor drives him by hand), or down at rest after Tudor told him to rest (his rest wins)."""
-    if LIFE is None or life_mode() == "off": return "life is off, so no hand check would stop it"
-    if S.life_why == "life crashed": return "life crashed, so no hand check would stop it"
+    if LIFE is None or life_mode() == "off": return "life is off"
+    if S.life_why == "life crashed": return "life crashed"
     if S.follow: return "follow is on"
     if S.held: return "holding something"
     if S.voice_ask: return "waiting for yes"
     pose = life_pose()
     if LIFE.resting(pose): return "resting: you told him to rest"
     if S.life_placed and pose == "other": return "he's been put somewhere by hand"
-    return life_near(now)
+    return life_hushed(now)
 
 def life_place():
     """Where Tudor is, as Appy last said (POST /appy/presence); "unknown" when it never did or that is stale."""
@@ -2194,39 +2153,10 @@ def life_ctx(why=None):
     """What Life needs to know now: may he move on his own (the gates), where the arm is, where Tudor is, and
     whether Appy's focus mode means calm."""
     if why is None: why = life_gates(time.time())
-    return life.Ctx(mode=life_mode(), can_move=not why, hand=why == "a hand is in view", pose=life_pose(), quiet=life_quiet(),
+    return life.Ctx(mode=life_mode(), can_move=not why, pose=life_pose(), quiet=life_quiet(),
                     idle_every=life_setting("idle_every", 120.0, 30.0, 600.0), placed=S.life_placed,
                     chatty=life_chatty(), place=life_place(), calm=APPY.alive() and APPY.mode == "focus",
                     no_gaps=S.debug_timing)
-
-def life_hands(mode):
-    """Keep the hand tracker looking, at LIFE_HAND_HZ, while life is on, there is a camera and he could move
-    at all (a page open, Live on, no relaxed arm joint); made lazily as follow_on() makes it. Stopped
-    otherwise (unless follow uses it): MediaPipe is not run for nothing. Started again, it has no look yet,
-    so life_gates() says "can't see hands" until its first fresh one."""
-    global HT, LIFE_HT_WHY
-    if mode == "off" or V is None or not S.clients or not S.live or S.limp & 0x0F:
-        if HT is not None and not S.follow and getattr(HT, "running", False):
-            try: HT.stop()
-            except Exception as e: print("hand tracker stop:", e)
-        return
-    if S.follow or LIFE_HT_WHY: return
-    try:
-        if HT is None:
-            from finger import HandTracker      # lazily: finger.py pulls in MediaPipe
-            HT = HandTracker(V, log, HERE)
-        if HT.running or HT.error: return       # a tracker that failed to load is not retried every tick
-        ok, why = HT.available()
-        if not ok: raise RuntimeError(why)
-        HT.hz = LIFE_HAND_HZ; HT.start()
-    except Exception as e:
-        LIFE_HT_WHY = f"{type(e).__name__}: {e}"
-        log(f"Life: no hand check ({LIFE_HT_WHY}), so he makes no moves of his own", "warn")
-
-def life_halt(msg):
-    """Stop his own move where the arm is, like STOP, and ease back to the perch once that is safe."""
-    voice_cancel(); S.life_resume = True
-    log(msg, "warn")
 
 def life_start(b):
     if b.kind != "gesture":     # a pose change of his own (his gestures end where they began)
@@ -2259,7 +2189,7 @@ async def life_run(b):
             r, ok = await voice_gesture("yawn", size=b.size, tempo=b.tempo, frames=b.frames, by_life=True)
             if ok:
                 g = S.life_task = S.voice_task
-                await g                                     # cancelled (a hand, STOP, ...): so is this, no park
+                await g                                     # cancelled (STOP, life off, ...): so is this, no park
                 if S.voice_task is not g: return            # something else started meanwhile
                 S.voice_task = S.life_task = me; S.life_move = True
             ok, what = await park(slow_all=True), "settled down to rest"
@@ -2274,7 +2204,7 @@ async def life_run(b):
 
 def life_report(b, ok):
     """Tell Appy how a behaviour aimed at it went (b.report, from life.py): one "report" event, when it has ended.
-    Cut short (a hand, STOP, anything that cancelled it), it says so. Only the first call for b sends it."""
+    Cut short (STOP, anything that cancelled it), it says so. Only the first call for b sends it."""
     r = b.report
     if not r or b.reported: return
     b.reported = True
@@ -2300,7 +2230,7 @@ async def life_seq_steps(b):
     """A "seq": up off the desk first if he is down, the look toward b.spot (turn_back: from the perch, aimed
     away from Appy), then b.names one by one, each jittered on its own; with b.look_last the look comes
     before the last name. He stays facing the spot. Runs as the voice task; as his own move (S.life_task)
-    each gesture is his own too, so a hand stops it. Outcome(text, ok), not ok when cut short."""
+    each gesture is his own too, so life going off stops it. Outcome(text, ok), not ok when cut short."""
     me = asyncio.current_task(); mine = S.life_task is me
     done = []
     def short(why): return Outcome(why + (f" (after he {' and '.join(done)})" if done else ""), False)
@@ -2308,10 +2238,7 @@ async def life_seq_steps(b):
         why = gesture_check()   # and what cancels any voice task: Live off, a pick, ..., the last page gone (in the
         if why: return why      # gap after a gesture voice_cancel() finds only the finished one to cancel)
         if not S.clients: return "no page is open"
-        if not mine: return ""
-        now = time.time()
-        if now - S.hand_at < HAND_CLEAR_S and not S.debug_hands: S.life_resume = True; return "a hand came close"
-        return "you touched the controls" if now - S.manual_at < LIFE_HUSH_S and not S.debug_timing else ""   # (as life_near)
+        return life_hushed(time.time()) if mine else ""
     why = gesture_check()
     if why: return Outcome(f"didn't move: {why}", False)
     if life_pose() == "rest" or low_over_rest():
@@ -2349,7 +2276,7 @@ async def life_seq_steps(b):
         r, ok = await voice_gesture(name, size=b.size, tempo=b.tempo, frames=frames, by_life=mine)
         if not ok: return r
         g = S.voice_task
-        if mine: S.life_task = g                # the gesture runs as his own: a hand stops it
+        if mine: S.life_task = g                # the gesture runs as his own: life going off stops it
         await asyncio.wait([g])
         if g.cancelled() or not S.live or S.gesture_last.startswith("stopped"): return f"stopped while trying to {gestures.VERB[name]}"
         if S.voice_task is not g: return "something else started"
@@ -2367,25 +2294,14 @@ async def life_seq_steps(b):
     return Outcome(b.report["did"] if b.report and b.report.get("did") else " and ".join(done) or "kept still", True)
 
 def life_tick(now):
-    """Every 10th control-loop tick: the hand check, the gates, and Life's next move."""
+    """Every 10th control-loop tick: the gates, and Life's next move."""
     mode = life_mode()
-    life_hands(mode)
-    seen = life_sight(now)          # every tick, whatever else holds him: S.hand_at must never miss a hand
-    if life_owns():
-        if mode == "off" or gesture_check():                  # life or personality off, Live off, limp, a pick
-            voice_cancel()
-            log(f"Life: stopped ({'life is off' if mode == 'off' else gesture_check()})", "warn")
-        elif S.debug_hands: pass           # debug: no hand check
-        elif seen == "hand": life_halt("Life: a hand came close, stopped")
-        elif seen == "blind": life_halt("Life: the hand check can't see, stopped")
-        elif seen == "away": life_halt("Life: the camera lost the markers around him, stopped")
+    if life_owns() and (mode == "off" or gesture_check()):    # life or personality off, Live off, limp, a pick
+        voice_cancel()
+        log(f"Life: stopped ({'life is off' if mode == 'off' else gesture_check()})", "warn")
     S.life_move = life_owns()
     why = "life is off" if mode == "off" else life_gates(now)
     S.life_why = why
-    if mode == "off": S.life_resume = False
-    if S.life_resume and not why:
-        S.life_resume = False
-        if life_pose() == "other": return life_start(life.Behaviour("back", why="the hand has gone"))
     if HEAR is not None and HEAR.s["dry_run"]:
         LIFE.drop_place()           # dry run: nothing Appy causes moves him, no place reaction either (idle moves go on)
     greeted = LIFE.mood.greeted
@@ -2611,7 +2527,7 @@ def client_gone(c):
     S.clients.discard(c)
     if not S.clients:
         S.unlock = False; S.creep = None; push_limits(); follow_off("no browser connected")
-        S.life_resume = False; voice_cancel()      # his own move (or a spoken rise) stops where it is, and stays there
+        voice_cancel()                             # his own move (or a spoken rise) stops where it is, and stays there
         S.voice_ptt = 0.0
         if HEAR is not None: HEAR.ptt(False)
 
@@ -2867,7 +2783,7 @@ def appy_state():
             "voice_mode": HEAR.s["mode"] if HEAR is not None else "unavailable",
             "appy_mode": APPY.mode, "seq": APPY.seq, "boot": APPY.boot,
             "talk_intents": list(APPY_TALK_INTENTS),
-            "debug": S.debug_timing, "hand_check": not S.debug_hands}   # the page's debug "No limits" (Appy can't set it)     # Appy's words he takes as talk, never as orders
+            "debug": S.debug_timing}   # the page's debug "No limits" (Appy can't set it)     # Appy's words he takes as talk, never as orders
 
 def _appy_json(d, status=200): return web.json_response(d, status=status, headers={"Cache-Control": "no-store"})
 
@@ -2990,16 +2906,14 @@ async def appy_wake_seq(jid):
 
 async def appy_wake(req):
     """POST: Live on, every servo engaged where it is, then the start pose and a stretch. The one way
-    Appy turns Live on, and only with a page (a STOP button) open, the arm connected, nothing held, no
-    hand in view and, with Live on, the arm not where a person put it (he would be driven off it)."""
+    Appy turns Live on, and only with a page (a STOP button) open, the arm connected, nothing held and,
+    with Live on, the arm not where a person put it (he would be driven off it)."""
     if not _appy_local(req): return _appy_json({"ok": False, "result": "Appy only, from this computer"}, 403)
     def no(why): return _appy_json({"ok": False, "id": None, "pending": False, "result": why})
     if not S.clients: return no("refused: no page is open (open the DUMMY app first)")
     if link_down(): return no("refused: the arm isn't connected")
     if S.pick_task and not S.pick_task.done(): return no("busy: a pick is running")
     if S.held: return no(f"refused: holding {S.held['name'] or 'something'}")
-    now = time.time()
-    if not S.debug_hands and (life_sight(now) == "hand" or now - S.hand_at < HAND_CLEAR_S): return no("refused: a hand is in view")
     if S.live and S.life_placed and life_pose() == "other":
         return no("refused: someone put the arm where it is (turn Live off to hand him back)")
     jid = APPY.new_job("wake")

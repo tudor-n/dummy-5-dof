@@ -345,28 +345,25 @@ def test_live_off_says_why_when_the_arm_link_was_lost():
 
 
 def test_debug_no_limits_from_the_page_and_what_appy_sees():
-    """Debug "No limits": the page only (no /appy route turns it on), in memory only, so a restart has it off. The
-    hand check is its own second step, and turning No limits off turns it back on. /appy/state says both."""
+    """Debug "No limits": the page only (no /appy route turns it on), in memory only, so a restart has it off.
+    /appy/state says whether it is on. There is no hand check to turn off (life never needs the camera)."""
     async def go(c):
         page = next(iter(S.clients))
         st = await _get(c, "/appy/state")
-        assert st["debug"] is False and st["hand_check"] is True, st
+        assert st["debug"] is False and "hand_check" not in st, st
         sv.life_hush(); now = time.time()
-        assert sv.life_near(now) == "you touched the controls"
-        await sv.handle(page, {"type": "debug", "hand_check": False})        # not without No limits first
-        assert S.debug_hands is False
+        assert sv.life_hushed(now) == "you touched the controls"
         await sv.handle(page, {"type": "debug", "timing": True})
         assert S.debug_timing and S.manual_at <= now, "the switch itself is not a touch on the controls"
-        assert sv.life_near(now) == "can't see hands"                    # the hush is gone; the hand check stays
+        assert sv.life_hushed(now) == ""                                  # the hush is gone
         assert sv.life_ctx("").no_gaps is True
-        await sv.handle(page, {"type": "debug", "timing": True, "hand_check": False})
-        assert sv.life_near(now) == "" and S.debug_hands
         st = await _get(c, "/appy/state")
-        assert st["debug"] is True and st["hand_check"] is False, st
-        assert any("NO HAND CHECK" in e["msg"] for e in sv.LOGQ)
-        await sv.handle(page, {"type": "debug", "timing": False})       # off: both back
-        assert not S.debug_timing and not S.debug_hands and sv.life_ctx("").no_gaps is False
-        assert (await _get(c, "/appy/state"))["hand_check"] is True
+        assert st["debug"] is True, st
+        assert any("No limits ON" in e["msg"] for e in sv.LOGQ)
+        await sv.handle(page, {"type": "debug", "timing": False})       # off: every limit back
+        assert not S.debug_timing and sv.life_ctx("").no_gaps is False
+        assert sv.life_hushed(now) == "you touched the controls"
+        assert (await _get(c, "/appy/state"))["debug"] is False
     _run(go, live=True, limp=0)
 
 
@@ -604,7 +601,7 @@ def test_appys_own_words_are_never_orders_and_its_own_orders_only_gestures():
         assert not r["ok"] and "gestures" in r["result"], r
         assert S.tgt == START and S.pick_task is None                  # nothing moved
         r = await _post(c, "/appy/say", {"text": "Dummy, wave", "intent": "appy_own"})
-        assert r["cmd"] == "hello" and not r["ok"] and "no hand check" in r["result"], r   # no life: nothing would stop it
+        assert r["cmd"] == "hello" and not r["ok"] and r["result"].endswith("life is off"), r   # Appy's own ideas need life on
         assert S.tgt == START and S.voice_task is None
         r = await _post(c, "/appy/say", {"text": "Dummy, wave"})                     # Tudor's ask, relayed: as before
         assert r["ok"] and r["cmd"] == "hello", r

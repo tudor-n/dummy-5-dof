@@ -192,9 +192,6 @@ OFF_GESTURE = {"yes": "nod", "no": "shake", "praise": "dance", "dance": "dance",
                "thanks": "bow", "scold": "sad", "huh": "huh", "wake": "nod"}
 OFF_TRICKS = ("nod", "shake", "wave", "bow", "dance")
 HIGH, LOW = 0.3, -0.3
-PLACE_WAIT_S = 10.0              # a place reaction waits this long for the hand to be free, then is dropped...
-HAND_HOLD_S = 3.5                # ...plus this: the server's hand gate stays shut 3 s after the hand has gone
-                                 # (server.HAND_CLEAR_S), so a hand leaving at 9 s still lets him greet
 LONG_AWAY_S = 1800.0             # back after this long away: wave and bounce toward where he is now
 CALM_SIZE = 0.6                  # place reactions in quiet hours or Appy's focus are this much smaller
 SPOTS = {"desk": "desk", "workbench": "bench"}
@@ -252,7 +249,6 @@ class Ctx:
     placed: bool = False         # a person put the arm where it is (manual or spoken move): Dozing won't settle it
     chatty: bool = False         # the chatty test mode (voice.json "chatty"): idle moves every CHATTY_IDLE_S
     place: str = "unknown"       # where Tudor is: fresh from Appy or "unknown" (the server decides)
-    hand: bool = False           # the closed gate is a hand in view: the one a place greeting waits out
     no_gaps: bool = False        # debug "No limits" (the page; off at every restart): no gaps between Appy reactions,
                                  # idle moves every DEBUG_IDLE_S, quiet hours ignored. Every gate still holds
 
@@ -274,7 +270,7 @@ class Life:
         self._mode = None                    # the mode step() last saw
         self._chatty = (False, False)        # (chatty, no_gaps) as step() last saw them
         self._place = None                   # the place Appy last reported
-        self._pending = None                 # (body, t) of a place event waiting for the hand
+        self._pending = None                 # a place event for the next step() that may move him
         self._appy_at = None                 # when he last reacted at Appy (digs, praise, attitude)
         self._about_at = None                # when he last tilted at being talked about
         self._quiet = (23, 8)                # the quiet hours the last ctx carried (for mood_brief)
@@ -308,7 +304,7 @@ class Life:
         changed = self._place not in (None, "unknown") and place != self._place   # the first one is a baseline
         self._place = place
         if arrived or changed:
-            self._pending = (dict(body, place=place), self.clock())
+            self._pending = dict(body, place=place)
 
     def drop_place(self):
         """Forget a place event still waiting (dry run: nothing Appy causes moves him). Where Tudor is stays known."""
@@ -441,7 +437,7 @@ class Life:
         if self._appy_calm(ctx) or _placed_off_perch(ctx) or self.resting(ctx.pose):    # placed by hand or told to
             return skip(self._calm_why(ctx) or ("a person put him where he is, off the perch" if _placed_off_perch(ctx)
                                                 else "told to rest"))       # rest: the mood hears it, he stays put
-        if not ctx.can_move:        # a server gate is shut (Live off, the hush, a hand): the server would drop the
+        if not ctx.can_move:        # a server gate is shut (Live off, the hush, busy): the server would drop the
             return skip(gate or "he can't move now")   # move, so it starts no gap either, or the next would be dropped too
         if intent not in ANSWERS:
             return skip(f"not a kind of line he answers ({intent})")
@@ -535,14 +531,12 @@ class Life:
             self._pending = None
             return None
         now = self.clock()
-        if self._pending and (now - self._pending[1] > PLACE_WAIT_S + HAND_HOLD_S or not (ctx.can_move or ctx.hand)
-                              or _placed_off_perch(ctx) or self.resting(ctx.pose)):
-            self._pending = None             # only a hand is waited out (PLACE_WAIT_S); any other closed gate (a limp
-                                             # arm too), a pose a person placed, or told to rest, drops it
+        if self._pending and (not ctx.can_move or _placed_off_perch(ctx) or self.resting(ctx.pose)):
+            self._pending = None             # a closed gate (a limp arm too), a pose a person placed, or told to rest
         if ctx.pose == "limp":
             return None
         if self._pending and ctx.can_move:
-            ev, self._pending = self._pending[0], None
+            ev, self._pending = self._pending, None
             b = self._place_behaviour(ev, ctx)
             if b:
                 self._bump()

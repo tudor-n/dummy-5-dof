@@ -276,7 +276,7 @@ def test_chatty_settles_and_reacts_exactly_like_normal():
 
 # ------------------------------------------------------------------------------- place reactions (Part B)
 
-from life import PLACE_WAIT_S, HAND_HOLD_S, CALM_SIZE
+from life import CALM_SIZE
 
 def _arrive(L, place="doorway", first=True, away=40000.0):
     if not first and away is None and L._place is None:      # a plain move needs a baseline before it
@@ -346,17 +346,9 @@ def test_out_means_low_energy_in_awake():
     m = mood(hour=11); assert m.energy((23, 8)) > 0.3 and m.energy((23, 8), out=True) <= 0.3
     assert mood(hour=2).energy((23, 8), out=True) == mood(hour=2).energy((23, 8))
 
-def test_a_pending_greeting_waits_10s_for_the_hand_then_is_dropped():
+def test_a_pending_greeting_is_dropped_by_a_closed_gate():
     L = life(); _arrive(L)
-    t[0] += 9; assert L.step(_dz(can_move=False, hand=True, place="doorway")) is None
-    assert L.step(_dz(place="doorway")).kind == "seq"
-    L = life(); _arrive(L)
-    t[0] += PLACE_WAIT_S + HAND_HOLD_S + 1; assert L.step(_dz(can_move=False, hand=True, place="doorway")) is None
-    assert L.step(_dz(place="doorway")) is None
-
-def test_a_pending_greeting_waits_only_for_a_hand_any_other_closed_gate_drops_it():
-    L = life(); _arrive(L)
-    assert L.step(_dz(can_move=False, place="doorway")) is None        # busy, the controls, blind...: dropped
+    assert L.step(_dz(can_move=False, place="doorway")) is None        # busy, the controls, Live off...: dropped
     t[0] += 1; assert L.step(_dz(place="doorway")) is None
     assert L.mood.greeted == ""                                          # not greeted: the next arrival may
 
@@ -586,9 +578,9 @@ def test_the_appy_log_says_what_he_picked_and_why():
     t[0] += 3
     L.appy("appy_tease", ctx(), round=RALLY_MAX, text="last word")
     assert L.appy_log[-1]["why"][0] == f"round {RALLY_MAX}, the most an exchange goes: he ends it", L.appy_log[-1]
-    L.appy("appy_praise", ctx(can_move=False), text="nice one", gate="a hand is in view")
+    L.appy("appy_praise", ctx(can_move=False), text="nice one", gate="you touched the controls")
     e = L.appy_log[-1]
-    assert (e["did"], e["why"]) == (None, ["a hand is in view"]) and e["grudge"][1] < e["grudge"][0], e
+    assert (e["did"], e["why"]) == (None, ["you touched the controls"]) and e["grudge"][1] < e["grudge"][0], e
     t[0] += 1
     assert L.appy("appy_tease", ctx(), text="puppy") is None                 # inside the minute after his answer
     assert re.match(r"answered Appy \d+ s ago \(once every 60 s\)$", L.appy_log[-1]["why"][0]), L.appy_log[-1]
@@ -689,13 +681,6 @@ def test_in_focus_or_quiet_hours_he_still_comes_back_from_a_spot():
         assert got is not None and got.kind == "back", (calm, hour, got)
         t[0] += 1000; assert L.step(ctx(calm=calm)) is None                # back on the perch: calm again
         assert L.step(ctx(pose="other", placed=True, calm=calm)) is None    # a pose a person placed stays
-
-def test_a_pending_greeting_outlasts_the_servers_hand_hold():
-    """The hand gate stays shut HAND_CLEAR_S (3 s) after the hand has gone: a hand that leaves just inside the 10 s
-    wait still lets him greet."""
-    L = life(); _arrive(L)
-    for _ in range(12): t[0] += 1; assert L.step(_dz(can_move=False, hand=True, place="doorway")) is None   # left at 9 s
-    assert L.step(_dz(place="doorway")).kind == "seq"
 
 # ------------------------------------------------------------------------------- runner
 

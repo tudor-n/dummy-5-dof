@@ -15,24 +15,24 @@ _NOON = lambda: datetime(2026, 1, 1, 11, 0)          # R5: energy and pitch must
 def _life(): return life.Life(wall=_NOON, rng=random.Random(0))
 
 
-_KEEP = ("life_move", "manual_at", "life_why", "hand_at", "life_task", "life_resume", "held", "voice_ask", "slow", "speed",
+_KEEP = ("life_move", "manual_at", "life_why", "life_task", "held", "voice_ask", "slow", "speed",
          "rise_task", "life_placed", "voice_undo", "life_fed")
 
 
 def _run(scenario, **hear):
     """test_gestures' harness, plus everything life touches put back afterwards. Life starts unhushed,
-    with no hand seen, and S.cfg changes (setperch) never reach config.json on disk."""
+    and S.cfg changes (setperch) never reach config.json on disk."""
     saved = {k: copy.copy(getattr(S, k, None)) for k in _KEEP}
-    saved_g = (sv.LIFE, sv.LIFE_PATH, sv.CFG_PATH, getattr(sv, "LIFE_HT_WHY", ""), copy.deepcopy(S.cfg), sv.REST_DESCENT_DPS)
+    saved_g = (sv.LIFE, sv.LIFE_PATH, sv.CFG_PATH, copy.deepcopy(S.cfg), sv.REST_DESCENT_DPS)
     with tempfile.TemporaryDirectory() as d:
         if sv.LIFE_PATH.parent == sv.HERE: sv.LIFE_PATH = pathlib.Path(d) / "life_state.json"   # unless the test chose one
         sv.CFG_PATH = pathlib.Path(d) / "config.json"
-        S.manual_at, S.hand_at, S.held, S.voice_ask, S.life_task, S.life_resume = 0.0, 0.0, None, None, None, False
+        S.manual_at, S.held, S.voice_ask, S.life_task = 0.0, None, None, None
         S.rise_task, S.life_placed, S.life_fed = None, False, {}
         try: return TG._run(scenario, **hear)
         finally:
             for k, v in saved.items(): setattr(S, k, v)
-            sv.LIFE, sv.LIFE_PATH, sv.CFG_PATH, sv.LIFE_HT_WHY, S.cfg, sv.REST_DESCENT_DPS = saved_g
+            sv.LIFE, sv.LIFE_PATH, sv.CFG_PATH, S.cfg, sv.REST_DESCENT_DPS = saved_g
 
 
 def test_good_boy_lifts_the_score_and_dances_a_varied_dance():
@@ -217,30 +217,23 @@ class _Clock:
 
 
 def _eyes():
-    """A fake camera and hand tracker: HT.latest is refreshed every 0.1 s by _alive's task while
-    HT.fresh, and sees a hand while HT.hand."""
+    """A fake camera and hand tracker (for follow, and for showing life ignores them): the camera sees all four of
+    his markers, the tracker is stopped and its newest look sees a hand."""
     V = types.SimpleNamespace(table_z=lambda x, y: 5.0, s={}, follow_overlay=None, roll={"zero": 90.0, "sign": 1},
                               tip_cur=None, tip_tgt=None, jaw_deg=None, pose_health=lambda: (True, ""),
-                              status=lambda: {"type": "vision"})
-    HT = types.SimpleNamespace(latest=finger.Observation(time.time()), error="", hz=5, running=True, hand=False,
-                               fresh=True, stops=0, available=lambda: (True, ""), on_obs=None)
-    HT.start = lambda: setattr(HT, "running", True)
+                              status=lambda: {"type": "vision"}, markers={0: [], 1: [], 2: [], 3: []}, seen=[0, 1, 2, 3])
+    HT = types.SimpleNamespace(latest=finger.Observation(time.time(), hand=True), error="", hz=5, running=False,
+                               stops=0, starts=0, available=lambda: (True, ""), on_obs=None)
+    def start(): HT.starts += 1; HT.running = True
     def stop(): HT.stops += 1; HT.running = False
-    HT.stop = stop
+    HT.start, HT.stop = start, stop
     return V, HT
 
 
 def _alive(clk, rng=0):
-    """Life on a fake clock, a camera, and a hand tracker that sees no hand. Returns the tracker."""
+    """Life on a fake clock, with no camera and no hand tracker: his own moves need neither."""
     sv.LIFE = life.Life(clock=clk, wall=_NOON, rng=random.Random(rng))
-    V, HT = _eyes()
-    sv.V, sv.HT = V, HT
-    async def refresh():
-        while True:
-            if HT.fresh: HT.latest = finger.Observation(time.time(), hand=HT.hand)
-            await asyncio.sleep(0.1)
-    HT.task = asyncio.create_task(refresh())
-    return HT
+    sv.V = sv.HT = None
 
 
 async def _pass(clk, secs, step=10.0, until=lambda: False):
@@ -347,60 +340,33 @@ def test_closing_the_last_page_cancels_and_blocks_life():
     _run(go, life_mode="awake", idle_every=30.0)
 
 
-def test_no_hand_tracking_means_no_unprompted_motion_but_reactions_work():
+def test_no_camera_no_markers_and_a_hand_in_view_never_hold_his_own_moves():
+    """18 Dec: life is never camera dependent (Tudor turns life off to work on or with him). No camera at all, or a
+    camera turned away from his markers with an unhealthy calibration and a hand in view: he still makes his own
+    moves, through to the end, and never starts the hand tracker."""
     async def go():
-        clk = _Clock(); ht = _alive(clk)
-        sv.HT = None                                  # and finger.py can't load, so none can be made
-        saved = sys.modules.get("finger"); sys.modules["finger"] = None
-        try: await _pass(clk, 600.0)
-        finally: sys.modules["finger"] = saved
-        assert S.life_why == "can't see hands" and S.voice_task is None and S.cur == START, (S.life_why, S.cur)
-        sv.HT = ht
-        for blind in ("error", "stale", "no camera"):
-            if blind == "error": ht.error = "the model would not load"
-            if blind == "stale": ht.error = ""; ht.fresh = False; ht.latest = finger.Observation(time.time() - 2.0)
-            if blind == "no camera": ht.fresh = True; sv.V = None
-            await _pass(clk, 600.0)
-            assert S.life_why == "can't see hands" and S.voice_task is None and S.cur == START, (blind, S.life_why)
-        r, ok = await sv.voice_act("praise", "good boy", None, {})     # a spoken reaction still moves him
+        sv.LOGQ.clear()
+        clk = _Clock(); _alive(clk)                                    # no camera, no hand tracker
+        assert sv.V is None and sv.HT is None and sv.life_gates(time.time()) == "", sv.life_gates(time.time())
+        task = await _until_life_moves(clk)
+        assert await _wait(task.done, 15) and not task.cancelled(), task
+        assert await _wait(lambda: _idle() and _off(START[:5]) < 0.5, 10), S.cur
+        V, HT = _eyes(); sv.V, sv.HT = V, HT
+        V.seen = []                                                    # turned away: none of his markers
+        V.pose_health = lambda: (False, "camera pose unreliable: mean reprojection 3.0px (limit 3.0px)")
+        assert HT.latest.hand                                          # and a hand in view
+        assert sv.life_gates(time.time()) == "", sv.life_gates(time.time())
+        task = await _until_life_moves(clk)
+        assert await _wait(lambda: _off(START[:5]) > 1.0, 5), S.cur
+        await asyncio.sleep(0.4)
+        assert not task.done() and S.gesture is not None, "a camera or hand gate stopped him"
+        assert await _wait(task.done, 15) and not task.cancelled(), task
+        assert HT.starts == 0 and not HT.running, "life started the hand tracker"
+        assert not any("Life: stopped" in e["msg"] or "Life: a hand" in e["msg"] or "markers" in e["msg"] for e in sv.LOGQ)
+        r, ok = await sv.voice_act("praise", "good boy", None, {})     # a spoken reaction moves him as before
         assert ok and S.voice_task is not None, (r, ok)
         await _done()
         assert _off(START[:5]) < 0.5, S.cur
-    _run(go, life_mode="awake", idle_every=30.0)
-
-
-def test_a_hand_in_view_stops_a_life_move_where_it_is():
-    async def go():
-        clk = _Clock(); ht = _alive(clk)
-        task = await _until_life_moves(clk)
-        assert await _wait(lambda: _off(START[:5]) > 2.0, 5), S.cur    # well into it
-        ht.hand = True
-        await asyncio.sleep(0.4)
-        assert task.done() and S.gesture is None, task
-        assert max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) < 1.0, (S.tgt, S.cur)
-        held = list(S.cur); await asyncio.sleep(0.5)
-        assert _off(held[:5]) < 0.2 and _off(START[:5]) > 1.0, (held, S.cur)    # holds there, doesn't go home
-        assert _logged("Life: a hand came close, stopped")
-        ht.hand = False; await asyncio.sleep(0.3)
-        assert _off(held[:5]) < 0.2 and S.life_why == "a hand is in view", S.life_why
-        S.hand_at = time.time() - sv.HAND_CLEAR_S - 0.1     # R7: gone for 3 s
-        assert await _wait(lambda: not _idle(), 2), S.life_why     # he eases back to the perch...
-        assert await _wait(lambda: _idle() and _off(START[:5]) < 0.5, 15), S.cur
-        assert sv.life_pose() == "perch"
-    _run(go, life_mode="awake", idle_every=30.0)
-
-
-def test_a_hand_in_view_blocks_new_moves_until_it_has_been_gone_3s():
-    async def go():
-        clk = _Clock(); ht = _alive(clk); ht.hand = True
-        await asyncio.sleep(0.2)
-        await _pass(clk, 600.0)
-        assert S.life_why == "a hand is in view" and S.voice_task is None and S.cur == START, S.life_why
-        ht.hand = False
-        await _pass(clk, 600.0, step=20.0)      # under 3 s of real time: still waiting
-        assert S.life_why == "a hand is in view" and S.voice_task is None, S.life_why
-        S.hand_at = time.time() - sv.HAND_CLEAR_S - 0.1     # R7
-        await _until_life_moves(clk)
     _run(go, life_mode="awake", idle_every=30.0)
 
 
@@ -503,18 +469,17 @@ def test_setperch_saves_the_pose_and_life_uses_it():
     _run(go, life_mode="awake", idle_every=600.0)
 
 
-def test_follow_off_keeps_the_hand_tracker_for_life():
+def test_follow_off_stops_the_hand_tracker_even_with_life_on():
+    """Only follow runs the hand tracker: life never starts it, and follow off stops it whatever life's mode."""
     async def go():
-        clk = _Clock(); ht = _alive(clk); ht.running = False
-        assert await _wait(lambda: ht.running, 1) and ht.hz == sv.LIFE_HAND_HZ     # life starts it, slowly
-        assert sv.follow_on() is None and S.follow and ht.hz == finger.TRACK_HZ
+        clk = _Clock(); _alive(clk); sv.V, sv.HT = _eyes(); ht = sv.HT
+        await asyncio.sleep(0.5)
+        assert not ht.running and ht.starts == 0                                       # life doesn't start it
+        assert sv.follow_on() is None and S.follow and ht.running and ht.hz == finger.TRACK_HZ
         n = ht.stops; sv.follow_off("test")
-        assert not S.follow and ht.running and ht.stops == n and ht.hz == sv.LIFE_HAND_HZ
-        sv.HEAR.s["life_mode"] = "off"
-        assert await _wait(lambda: not ht.running, 1)                                # life off: not needed
-        assert sv.follow_on() is None and ht.running
-        n = ht.stops; sv.follow_off("test")
-        assert not ht.running and ht.stops == n + 1
+        assert not S.follow and not ht.running and ht.stops == n + 1
+        await asyncio.sleep(0.5)
+        assert not ht.running, "something started it again"
     _run(go, life_mode="dozing")
 
 
@@ -567,25 +532,9 @@ def test_relaxing_during_a_life_move_leaves_the_arm_limp():
 
 # --------------------------------------------------------------------------- Task 5, fix round 1
 
-def test_a_hand_seen_while_hushed_still_holds_him_for_3s():
-    async def go():
-        clk = _Clock(); ht = _alive(clk)
-        S.manual_at = time.time(); ht.hand = True                 # hushed, with a hand right there
-        await asyncio.sleep(0.6)
-        assert S.life_why == "you touched the controls", S.life_why
-        # in one go: the hand drops out of view (one missed frame is enough) and the hush runs out
-        ht.hand = False; ht.latest = finger.Observation(time.time())
-        S.manual_at = time.time() - sv.LIFE_HUSH_S - 0.1
-        clk.t += 600.0                                            # an idle move is long due
-        await asyncio.sleep(0.25)
-        assert S.life_why == "a hand is in view" and _idle() and S.cur == START, (S.life_why, S.voice_task)
-    _run(go, life_mode="awake", idle_every=30.0)
-
-
 def test_turning_life_off_stops_his_settle_where_it_is():
     async def go():
-        clk = _Clock(); ht = _alive(clk); S.speed = 20.0
-        ht.stop = lambda: None            # the hand check keeps seeing: it is the mode itself that must stop him
+        clk = _Clock(); _alive(clk); S.speed = 20.0
         await _pass(clk, 125.0)
         assert await _wait(lambda: sv.life_owns() and S.gesture is None and S.tgt[:4] != START[:4], 10), S.life_why
         task = S.voice_task
@@ -594,7 +543,7 @@ def test_turning_life_off_stops_his_settle_where_it_is():
         await asyncio.sleep(0.3)
         assert task.done() and max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) < 0.01, (S.tgt, S.cur)
         held = list(S.cur); await asyncio.sleep(0.5)
-        assert S.cur == held and not S.life_resume and sv.life_pose() == "other", S.cur
+        assert S.cur == held and sv.life_pose() == "other", S.cur
     _run(go, life_mode="dozing", idle_every=600.0)
 
 
@@ -609,7 +558,7 @@ def test_personality_off_stops_his_rise_where_it_is():
         await asyncio.sleep(0.3)
         assert task.done() and max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) < 0.01, (S.tgt, S.cur)
         held = list(S.cur); await asyncio.sleep(0.5)
-        assert S.cur == held and not S.life_resume, S.cur
+        assert S.cur == held, S.cur
     _run(go, life_mode="awake", idle_every=600.0)
 
 
@@ -646,26 +595,6 @@ def test_a_spoken_reaction_takes_over_from_his_own_settle():
         await _done(); await asyncio.sleep(0.2)
         assert mine.done() and _off(home[:5]) < 0.5 and _tip() > 150.0, (home, S.cur)   # not parked on the desk
     _run(go, life_mode="dozing", idle_every=600.0)
-
-
-def test_a_spoken_command_after_a_hand_stop_wins_over_easing_back():
-    async def go():
-        clk = _Clock(); ht = _alive(clk)
-        await _until_life_moves(clk)
-        assert await _wait(lambda: _off(START[:5]) > 2.0, 5), S.cur
-        ht.hand = True
-        assert await _wait(lambda: S.life_resume and _idle(), 2)
-        ht.hand = False
-        r, ok = await sv.voice_act("left", "move left", None, {})
-        assert ok and not S.life_resume, r
-        there = list(S.tgt)
-        S.hand_at = time.time() - sv.HAND_CLEAR_S - 0.1
-        await asyncio.sleep(1.0)
-        assert _idle() and S.tgt == there, (there, S.tgt)           # no ease back to the perch
-        S.life_resume = True                                          # and the last page closing forgets it too
-        sv.client_gone(next(iter(S.clients)))
-        assert not S.life_resume
-    _run(go, life_mode="awake", idle_every=30.0)
 
 
 async def _rise_speed(seconds):
@@ -746,22 +675,6 @@ def test_his_settle_parks_slowly_whatever_the_slider_says():
         assert sv.life_pose() == "rest", S.tgt
         assert fastest <= sv.REST_DESCENT_DPS * 1.15, fastest
     _run(go, life_mode="dozing", idle_every=600.0)
-
-
-def test_a_spoken_stop_after_a_hand_stop_means_be_still():
-    async def go():
-        clk = _Clock(); ht = _alive(clk)
-        await _until_life_moves(clk)
-        assert await _wait(lambda: _off(START[:5]) > 2.0, 5), S.cur
-        ht.hand = True
-        assert await _wait(lambda: S.life_resume and _idle(), 2)
-        r, ok = await sv.voice_act("stop", "stop", None, {})
-        assert ok and not S.life_resume and abs(S.manual_at - time.time()) < 1.0, (r, S.manual_at)
-        there = list(S.tgt)
-        ht.hand = False; S.hand_at = time.time() - sv.HAND_CLEAR_S - 0.1
-        await asyncio.sleep(0.6)
-        assert S.life_why == "you touched the controls" and _idle() and S.tgt == there, (S.life_why, S.tgt)
-    _run(go, life_mode="awake", idle_every=30.0)
 
 
 def test_a_spoken_reaction_as_his_settle_comes_down_onto_rest_gets_up_first():
@@ -899,31 +812,6 @@ def test_without_hearing_life_is_off():
     finally: sv.HEAR = saved
 
 
-def test_the_hand_check_runs_only_while_he_could_move():
-    async def go():
-        clk = _Clock(); ht = _alive(clk); ht.running = False
-        def stop(): ht.stops += 1; ht.running = False; ht.latest = None; ht.fresh = False   # as finger.HandTracker
-        ht.stop = stop
-        assert await _wait(lambda: ht.running, 1), S.life_why
-        page = next(iter(S.clients))
-        for why in ("Live off", "a limp joint", "no page"):
-            if why == "Live off": S.live = False
-            if why == "a limp joint": S.limp = 0x02
-            if why == "no page": sv.client_gone(page)
-            assert await _wait(lambda: not ht.running, 1), why
-            S.live, S.limp = True, 0; S.clients.add(page)
-            assert await _wait(lambda: ht.running, 1), why
-            at = list(S.cur); S.manual_at = 0.0; clk.t += 600.0                # a move is long due...
-            await asyncio.sleep(0.3)
-            assert S.life_why == "can't see hands" and _idle() and _off(at[:5]) < 0.01, (why, S.life_why, _idle(), at, S.cur)   # ...not before a fresh look
-            ht.fresh = True
-            await _until_life_moves(clk)
-            assert await _wait(lambda: _idle() and _off(START[:5]) < 0.5, 10), S.cur
-        sv.HEAR.s["life_mode"] = "off"
-        assert await _wait(lambda: not ht.running, 1)
-    _run(go, life_mode="awake", idle_every=30.0)
-
-
 def test_after_he_gets_up_undo_cant_jump_back_to_an_old_pose():
     async def go():
         rest = _rest(); S.cur, S.tgt = list(rest), list(rest)
@@ -993,28 +881,6 @@ def test_his_own_moves_are_not_busy_for_appy():
     _with_appy(go, life_mode="awake", idle_every=30.0)
 
 
-def test_his_own_moves_need_the_camera_on_his_markers():
-    """The hand check only means something while the camera looks at the arm. Turned away (Appy's
-    whiteboard), or with the pose unknown, he makes no moves of his own and stops one under way."""
-    async def go():
-        clk = _Clock(); _alive(clk)
-        sv.V.pose_health = lambda: (False, "no markers visible - pose is stale")
-        await _pass(clk, 600.0)
-        assert _idle() and S.life_why == "the camera can't see the markers around him", S.life_why
-        def boom(): raise RuntimeError("pose being rebuilt")
-        sv.V.pose_health = boom                                   # unknown is not safe either
-        await _pass(clk, 600.0)
-        assert _idle() and S.life_why == "the camera can't see the markers around him", S.life_why
-        sv.V.pose_health = lambda: (True, "pose ok")              # the camera simply fine: life goes on
-        task = await _until_life_moves(clk)
-        assert await _wait(lambda: _off(START[:5]) > 1.0, 5), S.cur
-        sv.V.pose_health = lambda: (False, "no markers visible - pose is stale")
-        assert await _wait(task.done, 1.0), "his move went on with the camera turned away"
-        held = list(S.cur); await asyncio.sleep(0.6)
-        assert _off(held[:5]) < 0.05 and _logged("lost the markers around him"), (held, S.cur)
-    _run(go, life_mode="awake", idle_every=30.0)
-
-
 def test_a_page_roll_during_his_own_move_wins_and_hushes_him():
     """Roll, grip, jaws and the Try buttons are safe during follow, but they are a hand on the controls:
     his own move stops (it sets whole poses, so it would undo the roll) and he keeps still 30 s."""
@@ -1075,26 +941,6 @@ def test_after_a_stop_part_way_up_a_reaction_gets_up_first():
         finally: w.cancel()
         assert min(zs) >= rest_z - 0.5, (min(zs), rest_z)
     _run(go, life_mode="dozing")
-
-
-def test_appy_wake_refused_with_a_hand_in_view():
-    """Appy's wake drives to the perch: never with a hand in the camera's view, or one gone less than
-    HAND_CLEAR_S ago (the hand check life uses). No hand: it wakes as before."""
-    async def go():
-        _appy_on(); clk = _Clock(); HT = _alive(clk)
-        HT.hand = True; await asyncio.sleep(0.25)
-        S.tgt = list(START); S.tgt[0] = 60.0; S.cur = list(S.tgt); before = list(S.tgt)
-        r = await _appy(sv.appy_wake)
-        assert not r["ok"] and r["id"] is None and r["result"] == "refused: a hand is in view", r
-        HT.hand = False; await asyncio.sleep(0.25)                     # gone, but only just
-        r = await _appy(sv.appy_wake)
-        assert not r["ok"] and r["result"] == "refused: a hand is in view", r
-        await asyncio.sleep(0.3); assert S.tgt == before and S.voice_task is None, S.tgt
-        S.hand_at = time.time() - sv.HAND_CLEAR_S - 0.1
-        r = await _appy(sv.appy_wake); assert r["ok"], r
-        e = await _appy_done(r["id"])
-        assert e["ok"] and "awake" in e["result"], e
-    _with_appy(go, life_mode="awake", idle_every=600.0)
 
 
 def test_appy_wake_never_drives_off_a_pose_a_person_placed():
@@ -1183,14 +1029,9 @@ def test_setspot_saves_the_direction_and_clearspot_removes_it():
     async def go():
         sv.LOGQ.clear()
         page = next(iter(S.clients))
-        sv.V, _ = _eyes()
+        sv.V = None                                               # no camera: a spot needs none
         pose = list(START); pose[0] = 120.0; pose[3] = 80.0
         S.cur, S.tgt = list(pose), list(pose)
-        sv.V.pose_health = lambda: (False, "no markers")          # facing it, the camera can't see his markers
-        await sv.handle(page, {"type": "setspot", "name": "desk"})
-        assert "desk" not in (S.cfg.get("spots") or {}) and not sv.CFG_PATH.exists(), S.cfg.get("spots")
-        assert _logged('Spot "desk" not saved: the camera can\'t see his markers here')
-        sv.V.pose_health = lambda: (True, "")
         S.limp = 0x01                                             # a relaxed base: its target isn't where it is
         await sv.handle(page, {"type": "setspot", "name": "desk"})
         assert "desk" not in (S.cfg.get("spots") or {}) and not sv.CFG_PATH.exists(), S.cfg.get("spots")
@@ -1303,37 +1144,6 @@ def test_the_look_is_no_faster_than_LOOK_DPS():
             assert await _wait(lambda: _off(spot) < 0.2, 3)
             S.cur[:5] = S.tgt[:5] = list(START[:5]); await asyncio.sleep(0.1)
     _run(go, life_mode="dozing", idle_every=600.0, gesture_speed=180.0)
-
-
-def test_a_hand_during_the_look_stops_it_and_eases_back():
-    """Review Focus 5, the movement half: a hand during the look, or during a gesture of the seq (a mock),
-    stops him where he is, nothing more of the seq runs, and he eases back once it has gone 3 s."""
-    for phase in ("look", "mock"):
-        plans = []
-        async def go(phase=phase):
-            sv.LOGQ.clear()
-            clk = _Clock(); ht = _alive(clk); S.speed = 120.0
-            _spot("appy", 60.0); spot = sv.spot_servos("appy")
-            undo = _planned(plans)
-            try:
-                sv.life_start(life.Behaviour("seq", ("mock", "perk"), spot="appy", why="test")); task = S.life_task
-                if phase == "look": assert await _wait(lambda: abs(S.cur[0] - START[0]) > 10.0, 5), S.cur   # well into it
-                else: assert await _wait(lambda: S.gesture is not None and _off(spot) > 1.0, 10), (S.cur, spot)
-                ht.hand = True
-                assert await _wait(task.done, 1.0), "the seq went on with a hand in view"
-                assert await _wait(lambda: S.gesture is None, 1.0) and max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) < 1.0, (S.tgt, S.cur)
-                held = list(S.cur); await asyncio.sleep(0.5)
-                assert _off(held[:5]) < 0.2 and _off(START[:5]) > 5.0, (held, S.cur)
-                assert _logged("Life: a hand came close, stopped")
-                assert [n for n, _, _ in plans] == ([] if phase == "look" else ["mock"]), plans    # nothing more of it
-                ht.hand = False; await asyncio.sleep(0.3)
-                assert _off(held[:5]) < 0.2 and S.life_why == "a hand is in view", S.life_why
-                S.hand_at = time.time() - sv.HAND_CLEAR_S - 0.1        # gone for 3 s
-                assert await _wait(lambda: not _idle(), 2), S.life_why
-                assert await _wait(lambda: _idle() and _off(START[:5]) < 0.5, 15), S.cur
-                assert sv.life_pose() == "perch" and "perk" not in [n for n, _, _ in plans], plans
-            finally: undo()
-        _run(go, life_mode="dozing", idle_every=600.0)
 
 
 def test_a_seq_not_his_own_cancelled_mid_look_or_rise_holds_where_it_is():
@@ -1551,17 +1361,17 @@ def test_a_rally_appys_reply_to_his_report_is_the_next_round_until_he_ends_it():
 
 
 def test_a_tease_with_a_gate_closed_moves_nothing_and_queues_nothing():
-    """A hand in view (or any closed gate) when Appy's dig comes: the grudge rises, he doesn't move, and nothing
-    is left to happen once the hand has gone."""
+    """A closed gate (here the hush after the controls) when Appy's dig comes: the grudge rises, he doesn't move,
+    and nothing is left to happen once it has opened."""
     async def go():
-        _appy_on(); clk = _Clock(); ht = _alive(clk); S.speed = 120.0; _spot("appy", 50.0)
-        ht.hand = True; await asyncio.sleep(0.3)
+        _appy_on(); clk = _Clock(); _alive(clk); S.speed = 120.0; _spot("appy", 50.0)
+        S.manual_at = time.time(); await asyncio.sleep(0.3)
         r = await _appy(sv.appy_say, {"text": "he's such a golden retriever", "intent": "appy_tease"})
-        assert r["ok"] and r["result"] == "noted (grudge now 0.20), didn't answer: a hand is in view" and _idle(), r
+        assert r["ok"] and r["result"] == "noted (grudge now 0.20), didn't answer: you touched the controls" and _idle(), r
         e = sv.LIFE.appy_log[-1]                       # the page's Appy log says the same, with his line
-        assert (e["did"], e["why"], e["text"], e["grudge"]) == (None, ["a hand is in view"], "he's such a golden retriever",
+        assert (e["did"], e["why"], e["text"], e["grudge"]) == (None, ["you touched the controls"], "he's such a golden retriever",
                                                                 [0.0, 0.2]), e
-        ht.hand = False; await asyncio.sleep(0.3); S.hand_at = time.time() - sv.HAND_CLEAR_S - 0.1
+        S.manual_at = 0.0
         await asyncio.sleep(1.0)
         assert sv.life_gates(time.time()) == "" and _idle() and S.cur == START and not _reports(), (S.life_why, S.cur)
     _hooked(go, life_mode="dozing", idle_every=600.0)
@@ -1586,10 +1396,9 @@ def test_appys_words_in_dry_run_move_nothing_and_answer_not_ok():
 
 def test_an_intent_appy_doesnt_know_is_talk_never_an_order():
     """Fail-closed: a misspelt or newer intent is neither Tudor's order nor Appy's, so nothing it says is acted on
-    (no hand gate would have applied to it as Tudor's), and life doesn't answer it either."""
+    and life doesn't answer it either."""
     async def go():
-        _appy_on(); clk = _Clock(); ht = _alive(clk); S.speed = 120.0; _spot("appy", 50.0)
-        ht.hand = True; await asyncio.sleep(0.3)
+        _appy_on(); clk = _Clock(); _alive(clk); S.speed = 120.0; _spot("appy", 50.0)
         r = await _appy(sv.appy_say, {"text": "Dummy, wave", "intent": "appy_owm"})
         assert r["cmd"] == "hello" and not r["ok"] and "not an order" in r["result"], r
         r = await _appy(sv.appy_say, {"text": "Dummy could pick up the pliers", "intent": "appy_abuot"})
@@ -1632,7 +1441,7 @@ def test_appy_own_wave_with_a_high_grudge_is_refused_with_a_shake_and_reported()
         try:
             r = await _appy(sv.appy_say, {"text": "Dummy, wave", "intent": "appy_own"})
             assert r["ok"] and r["pending"], r
-            assert sv.life_owns()                                                  # watched as his own: a hand stops it
+            assert sv.life_owns()                                                  # watched as his own: life off stops it
             e = await _appy_done(r["id"])
         finally: undo()
         assert not e["ok"] and e["result"] == "refused: refused and shook his head at you", e
@@ -1645,13 +1454,13 @@ def test_appy_own_wave_with_a_high_grudge_is_refused_with_a_shake_and_reported()
     _hooked(go, life_mode="dozing", idle_every=600.0)
 
 
-def test_a_hand_during_a_mock_reports_interrupted():
-    """Review Focus 5, the report half: a hand during his rise, his look or his mock, and STOP during the look
-    of an answer to Appy, each end in one report that says he was stopped."""
+def test_a_seq_cut_short_reports_interrupted():
+    """Review Focus 5, the report half: life turned off during his rise, his look or his mock, and STOP during the
+    look of an answer to Appy, each end in one report that says he was stopped."""
     rep = {"did": "mocked you", "why": "you teased him", "at": "appy"}
     for phase in ("rise", "look", "mock", "answer"):
         async def go(phase=phase):
-            _appy_on(); clk = _Clock(); ht = _alive(clk); S.speed = 120.0
+            _appy_on(); clk = _Clock(); _alive(clk); S.speed = 120.0
             _spot("appy", 60.0); spot = sv.spot_servos("appy")
             rest = _rest(); rest_z = sv.fk(rest, S.cfg)[0][-1][2]
             if phase == "rise": S.cur, S.tgt = list(rest), list(rest)
@@ -1667,7 +1476,7 @@ def test_a_hand_during_a_mock_reports_interrupted():
             else: assert await _wait(lambda: abs(S.cur[0] - START[0]) > 10.0, 5), S.cur
             assert not _reports()
             if phase == "answer": await _appy(sv.appy_stop)
-            else: ht.hand = True
+            else: sv.HEAR.s["life_mode"] = "off"
             assert await _wait(task.done, 1.0), (phase, "went on")
             assert await _wait(lambda: _reports(), 1.0), phase
             await asyncio.sleep(0.5)
@@ -1681,75 +1490,25 @@ def test_a_hand_during_a_mock_reports_interrupted():
         _with_appy(go, life_mode="dozing", idle_every=600.0)
 
 
-def test_appy_own_never_starts_with_a_hand_in_view_plain_or_with_attitude():
-    """Appy never moves the arm near Tudor's hands: its own order, with attitude or plain (Appy in focus), is
-    refused with a hand in view (and for 3 s after), blind, or with life off. Tudor's ask relayed by Appy is not."""
+def test_appy_own_needs_life_on_but_never_the_camera():
+    """Appy's own order, with attitude or plain (Appy in focus), goes only while life is on (off, Tudor is working on
+    or with him), and with no camera at all. Tudor's ask relayed by Appy goes either way."""
     for how in ("attitude", "plain", "life off"):
         async def go(how=how):
-            _appy_on(); clk = _Clock(); ht = _alive(clk); S.speed = 120.0; _spot("appy", 50.0)
+            _appy_on(); clk = _Clock(); _alive(clk); S.speed = 120.0; _spot("appy", 50.0)
             if how == "plain": sv.APPY.seen("focus")                              # focus: no attitude
-            async def own(): return await _appy(sv.appy_say, {"text": "Dummy, wave", "intent": "appy_own"})
+            r = await _appy(sv.appy_say, {"text": "Dummy, wave", "intent": "appy_own"})
             if how == "life off":
-                r = await own()
-                assert not r["ok"] and "no hand check" in r["result"] and _idle() and S.cur == START, r
+                assert not r["ok"] and r["result"].endswith("life is off") and _idle() and S.cur == START, r
             else:
-                ht.hand = True; await asyncio.sleep(0.3)
-                r = await own()
-                assert not r["ok"] and "a hand is in view" in r["result"] and _idle() and S.cur == START, r
-                ht.hand = False; await asyncio.sleep(0.3)
-                r = await own()
-                assert not r["ok"] and "a hand is in view" in r["result"] and _idle(), r   # gone, but not 3 s yet
-                S.hand_at = time.time() - sv.HAND_CLEAR_S - 0.1
-                ht.fresh = False; ht.latest = finger.Observation(time.time() - 2.0)
-                r = await own()
-                assert not r["ok"] and "can't see hands" in r["result"] and _idle(), r
-                ht.fresh = True; await asyncio.sleep(0.3)
-                if how == "plain": sv.APPY.seen("focus")
-                r = await own(); assert r["ok"], r                               # all clear: it goes
+                assert r["ok"], r                                                # no camera: it goes
                 assert (await _appy_done(r["id"]))["ok"]
                 assert not _reports() if how == "plain" else len(_reports()) == 1, _reports()
-                ht.hand = True; await asyncio.sleep(0.3)
             assert await _wait(_idle, 15), S.cur
             r = await _appy(sv.appy_say, {"text": "Dummy, wave"})                # Tudor's ask, relayed: as before
             assert r["ok"], r
             assert (await _appy_done(r["id"]))["ok"]
         _with_appy(go, life_mode="off" if how == "life off" else "dozing", idle_every=600.0)
-
-
-def test_a_hand_mid_appy_own_stops_it_and_he_eases_back():
-    """A hand coming into view during Appy's own order stops it where it is, as it stops his own moves: the job
-    ends not ok, an attitude's report says it was stopped, and once the hand has gone 3 s he eases back."""
-    for how in ("attitude", "plain", "plain at rest", "plain after rising"):
-        async def go(how=how):
-            sv.LOGQ.clear()
-            _appy_on(); clk = _Clock(); ht = _alive(clk); S.speed = 120.0
-            _spot("appy", 60.0); spot = sv.spot_servos("appy"); perch = sv.perch_servos()
-            rest = _rest(); rest_z = sv.fk(rest, S.cfg)[0][-1][2]
-            if how != "attitude": sv.APPY.seen("focus")                           # focus: a plain wave
-            if how.startswith("plain a"): S.cur, S.tgt = list(rest), list(rest)
-            r = await _appy(sv.appy_say, {"text": "Dummy, wave", "intent": "appy_own"})
-            assert r["ok"] and r["pending"], r
-            if how == "attitude": assert await _wait(lambda: abs(S.cur[0] - START[0]) > 10.0, 5), S.cur      # the look
-            elif how != "plain at rest":                                                                   # the wave
-                assert await _wait(lambda: S.gesture is not None and _off(START[:5]) > 1.5, 20), S.cur
-            else: assert await _wait(lambda: _tip() > rest_z + 15.0, 10), _tip()                            # the rise
-            ht.hand = True
-            e = await _appy_done(r["id"], 2.0)
-            assert not e["ok"], e
-            assert await _wait(lambda: S.gesture is None and _idle(), 1.0) and max(abs(S.tgt[i] - S.cur[i]) for i in range(5)) < 1.0, (S.tgt, S.cur)
-            held = list(S.cur); await asyncio.sleep(0.5)
-            assert _off(held[:5]) < 0.2 and _off(perch) > 1.0 and _logged("Life: a hand came close, stopped"), (held, S.cur)
-            if how == "attitude":
-                (rep,) = _reports()
-                assert rep["did"] == "did it, with a tilt toward you first, but was stopped partway", rep
-                assert rep["ok"] is False and rep["interrupted"] is True, rep
-            ht.hand = False; await asyncio.sleep(0.3)
-            assert _off(held[:5]) < 0.2, S.cur                                     # gone, but not 3 s yet
-            S.hand_at = time.time() - sv.HAND_CLEAR_S - 0.1
-            assert await _wait(lambda: not _idle(), 2), S.life_why
-            assert await _wait(lambda: _idle() and _off(perch) < 0.5, 20), S.cur
-            assert sv.life_pose() == "perch" and _off(spot) > 5.0
-        _with_appy(go, life_mode="dozing", idle_every=600.0)
 
 
 def test_good_boy_heard_by_both_ears_moves_once_and_feeds_once():
@@ -1827,23 +1586,19 @@ def test_without_life_the_hooks_stay_none():
 
 def test_after_a_look_his_next_move_takes_him_back_to_the_perch():
     """He stays facing the spot "until the next behaviour or settling": the next move of his own that comes due
-    there is the way back to the perch, at REST_DESCENT_DPS, through the same gates (none while blind; Appy's focus
-    doesn't hold it, easing back isn't seeking attention). After a seq of his own (Awake, in focus) and after an
+    there is the way back to the perch, at REST_DESCENT_DPS, through the same gates (Appy's focus doesn't hold it,
+    easing back isn't seeking attention). After a seq of his own (Awake, in focus) and after an
     answer to Appy (Dozing, before its settle)."""
     for mode, who in (("awake", "his own"), ("dozing", "answer")):
         async def go(mode=mode, who=who):
-            _appy_on(); clk = _Clock(); ht = _alive(clk); S.speed = 180.0
+            _appy_on(); clk = _Clock(); _alive(clk); S.speed = 180.0
             _spot("appy", 30.0); spot = sv.spot_servos("appy"); perch = sv.perch_servos()
             if who == "his own": await _seq(life.Behaviour("seq", ("perk",), spot="appy", why="test"))
             else:
                 r = await _appy(sv.appy_say, {"text": "Dummy, wave", "intent": "appy_own"}); assert r["ok"], r
                 assert (await _appy_done(r["id"]))["ok"]
             assert await _wait(lambda: _off(spot) < 0.5, 3) and sv.life_pose() == "other" and not S.life_placed, S.cur
-            if mode == "awake":                                                    # (Dozing would settle meanwhile)
-                ht.fresh = False; ht.latest = finger.Observation(time.time() - 2.0)   # blind: he stays
-                await _pass(clk, 300.0, step=10.0)
-                assert _idle() and _off(spot) < 0.5 and S.life_why == "can't see hands", (S.life_why, S.cur)
-                ht.fresh = True; await asyncio.sleep(0.3)
+            if mode == "awake":
                 sv.APPY.seen("focus"); assert sv.life_ctx().calm                   # calm: back all the same
             kinds, real = [], sv.LIFE.step
             def spy(ctx): b = real(ctx); kinds.append(b and b.kind); return b
@@ -1944,7 +1699,6 @@ def test_a_seq_stops_between_steps_once_the_last_page_has_gone():
         plans = []
         async def go(mine=mine):
             clk = _Clock(); _alive(clk); S.speed = 120.0
-            real_hands = sv.life_hands; sv.life_hands = lambda mode: None      # (the tracker stays on: only the page goes)
             undo = _planned(plans)
             try:
                 b = life.Behaviour("seq", ("nod", "shake"), why="test")
@@ -1953,7 +1707,7 @@ def test_a_seq_stops_between_steps_once_the_last_page_has_gone():
                 assert await _wait(lambda: S.gesture is not None, 5), "no nod"
                 S.clients.clear()                                              # gone, but nothing was cancelled
                 assert await _wait(task.done, 10), "went on"
-            finally: sv.life_hands = real_hands; undo()
+            finally: undo()
             out = task.result()
             assert not out.ok and "no page is open" in out.text, out
             assert [n for n, _, _ in plans] == ["nod"], plans
@@ -1962,23 +1716,21 @@ def test_a_seq_stops_between_steps_once_the_last_page_has_gone():
 
 def test_debug_no_limits_reaches_a_seqs_check_between_steps():
     """14 Dec e2e: No limits on, Live switched by hand (the hush), then Appy's dig: the gates let the answer start, but
-    the seq's own check between steps still stopped it ("you touched the controls"). That check follows the debug
-    switches too: No limits drops its hush, no hand check drops its hand; with them off both stop it as before."""
-    for timing, hands, stop in ((False, False, "you touched the controls"), (True, False, "a hand came close"), (True, True, "")):
+    the seq's own check between steps still stopped it ("you touched the controls"). That check follows No limits
+    too: on, it drops the hush; off, the hush stops it as before."""
+    for timing, stop in ((False, "you touched the controls"), (True, "")):
         plans = []
-        async def go(timing=timing, hands=hands, stop=stop):
+        async def go(timing=timing, stop=stop):
             clk = _Clock(); _alive(clk); S.speed = 120.0
-            real_hands = sv.life_hands; sv.life_hands = lambda mode: None
             undo = _planned(plans)
             try:
                 b = life.Behaviour("seq", ("nod", "shake"), why="test")
                 sv.life_start(b); task = S.life_task
                 assert await _wait(lambda: S.gesture is not None, 5), "no nod"
-                S.debug_timing, S.debug_hands = timing, hands
+                S.debug_timing = timing
                 S.manual_at = time.time()                                       # the hush, as a page touch leaves it
-                if timing: S.hand_at = time.time()                              # and a hand seen just now
                 assert await _wait(task.done, 15), "never ended"
-            finally: sv.life_hands = real_hands; undo(); S.debug_timing = S.debug_hands = False
+            finally: undo(); S.debug_timing = False
             out = task.result()
             if stop: assert not out.ok and stop in out.text and [n for n, _, _ in plans] == ["nod"], (out, plans)
             else: assert out.ok and [n for n, _, _ in plans] == ["nod", "shake"], (out, plans)
@@ -1997,28 +1749,19 @@ def test_appy_watch_reports_a_task_that_raised_as_not_ok():
     _with_appy(go)
 
 
-def test_a_place_greeting_waits_out_a_hand_but_not_another_gate():
-    """Spec: with a hand in reach the greeting waits (up to PLACE_WAIT_S) for it to leave. Any other closed gate
-    (here: holding something) drops it, not queued."""
-    for gate in ("hand", "held"):
-        async def go(gate=gate):
-            _appy_on(); clk = _Clock(); ht = _alive(clk); S.speed = 120.0; _spot("bench", 40.0)
-            assert sv.life_ctx("a hand is in view").hand and not sv.life_ctx("holding something").hand
-            assert (await _appy(sv.appy_presence, {"place": "desk"}))["ok"]               # a baseline
-            if gate == "hand": ht.hand = True
-            else: S.held = {"x": 0.0, "y": 200.0, "name": "pliers"}
-            await asyncio.sleep(0.3)
-            assert (await _appy(sv.appy_presence, {"place": "workbench"}))["ok"]
-            await asyncio.sleep(0.5); assert _idle(), S.life_why
-            if gate == "hand":
-                ht.hand = False; await asyncio.sleep(0.3); S.hand_at = time.time() - sv.HAND_CLEAR_S - 0.1
-                assert await _wait(sv.life_owns, 2), S.life_why                            # greeted once it left
-                assert await _wait(_idle, 30)
-            else:
-                S.held = None
-                await asyncio.sleep(1.0)
-                assert _idle() and S.cur == START, (S.life_why, S.cur)                     # dropped
-        _hooked(go, life_mode="dozing", idle_every=600.0)
+def test_a_place_greeting_is_dropped_by_a_closed_gate():
+    """A closed gate when Tudor's place changes (here: holding something) drops the greeting, not queued."""
+    async def go():
+        _appy_on(); clk = _Clock(); _alive(clk); S.speed = 120.0; _spot("bench", 40.0)
+        assert (await _appy(sv.appy_presence, {"place": "desk"}))["ok"]               # a baseline
+        S.held = {"x": 0.0, "y": 200.0, "name": "pliers"}
+        await asyncio.sleep(0.3)
+        assert (await _appy(sv.appy_presence, {"place": "workbench"}))["ok"]
+        await asyncio.sleep(0.5); assert _idle(), S.life_why
+        S.held = None
+        await asyncio.sleep(1.0)
+        assert _idle() and S.cur == START, (S.life_why, S.cur)                         # dropped
+    _hooked(go, life_mode="dozing", idle_every=600.0)
 
 
 def test_a_place_greeting_is_saved_so_a_restart_wont_greet_twice():
@@ -2034,8 +1777,8 @@ def test_a_place_greeting_is_saved_so_a_restart_wont_greet_twice():
 # --------------------------------------------------------------------------- the 13 Dec QA's fixes
 
 def test_appy_own_never_moves_him_while_follow_is_on():
-    """As with his own moves: follow on (Tudor drives him by hand), Appy's own order is refused, even with the
-    finger out of view for a moment (no hand seen)."""
+    """As with his own moves: follow on (Tudor drives him by hand), Appy's own order is refused, even with nothing
+    for follow to follow for a moment."""
     async def go():
         _appy_on(); clk = _Clock(); _alive(clk); S.speed = 120.0
         sv.follow_tick = lambda now: None          # follow on, nothing to follow (no finger seen); TG._run restores it
@@ -2086,25 +1829,6 @@ def test_with_life_crashed_appy_starts_no_move():
         assert not r["ok"] and "life crashed" in r["result"] and _idle(), r
         await asyncio.sleep(0.5)
         assert S.cur == START and not _reports(), (S.cur, _reports())
-    _hooked(go, life_mode="dozing", idle_every=600.0)
-
-
-def test_a_bench_greeting_waits_out_a_hand_that_leaves_late_in_the_wait():
-    """The hand gate holds HAND_CLEAR_S after the hand has gone: a hand leaving 8 s into the 10 s wait still greets."""
-    async def go():
-        _appy_on(); clk = _Clock(); ht = _alive(clk); S.speed = 120.0; _spot("bench", 40.0)
-        assert (await _appy(sv.appy_presence, {"place": "desk"}))["ok"]                   # a baseline
-        ht.hand = True; await asyncio.sleep(0.3)
-        assert (await _appy(sv.appy_presence, {"place": "workbench"}))["ok"]
-        clk.t += 8.0; ht.hand = False                                                     # Life's clock: 8 s in
-        async def tick():                                                                 # and on with real time
-            while True: clk.t += 0.05; await asyncio.sleep(0.05)
-        ticking = asyncio.create_task(tick())
-        try: greeted = await _wait(sv.life_owns, sv.HAND_CLEAR_S + 2.0)
-        finally: ticking.cancel()
-        assert greeted, (S.life_why, clk.t)
-        assert await _wait(_idle, 30)
-        assert life.HAND_HOLD_S > sv.HAND_CLEAR_S                                          # Life's wait outlasts it
     _hooked(go, life_mode="dozing", idle_every=600.0)
 
 
@@ -2233,16 +1957,13 @@ def test_chatty_test_mode_changes_only_how_soon_he_moves():
 
 
 def test_chatty_test_mode_keeps_every_safety_gate():
-    """The same gates, the same answers, chatty or not: the hand check, the camera on his markers,
-    the hush after the controls, Live, the page, something held, a question asked."""
+    """The same gates, the same answers, chatty or not: the hush after the controls, Live, the page, something
+    held, a question asked."""
     async def go():
-        clk = _Clock(); ht = _alive(clk)
+        clk = _Clock(); _alive(clk)
         await asyncio.sleep(0.3)
         def gate(): return sv.life_gates(time.time())
         conds = [
-            ("hand", lambda: setattr(ht, "hand", True), lambda: setattr(ht, "hand", False)),
-            ("camera away", lambda: setattr(sv.V, "pose_health", lambda: (False, "no markers")),
-                            lambda: setattr(sv.V, "pose_health", lambda: (True, ""))),
             ("controls", lambda: setattr(S, "manual_at", time.time()), lambda: setattr(S, "manual_at", 0.0)),
             ("Live off", lambda: setattr(S, "live", False), lambda: setattr(S, "live", True)),
             ("no page", lambda: setattr(S, "clients", set()), None),
@@ -2259,19 +1980,11 @@ def test_chatty_test_mode_keeps_every_safety_gate():
                 seen[(name, chatty)] = gate()
                 if off: off()
                 else: S.clients = pages
-                await asyncio.sleep(0.3); S.hand_at = 0.0          # (a hand gone counts after 3 s: not waited here)
-                await asyncio.sleep(0.15)
+                await asyncio.sleep(0.45)
                 assert gate() == "", (name, chatty, gate())
         for name, _, _ in conds:
             assert seen[(name, False)] and seen[(name, False)] == seen[(name, True)], (name, seen)
-        # and in motion: a hand stops his own move, and quiet hours keep him still, chatty on
-        S.hand_at = 0.0
-        task = await _until_life_moves(clk)
-        ht.hand = True
-        assert await _wait(task.done, 1.0), "his move went on with a hand in view"
-        ht.hand = False; await asyncio.sleep(0.3); S.hand_at = 0.0
-        assert await _wait(lambda: not _idle(), 2)                              # he eases back...
-        assert await _wait(lambda: _idle() and _off(START[:5]) < 0.5, 15), S.cur  # ...to the perch
+        # and quiet hours keep him still, chatty on
         sv.HEAR.s["quiet_from"], sv.HEAR.s["quiet_to"] = 10, 13                 # Life's clock says 11:00
         await asyncio.sleep(0.3)
         assert not await _pass(clk, 300.0, step=2.0, until=lambda: not _idle()), "moved in quiet hours"
