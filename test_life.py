@@ -1,5 +1,6 @@
 """test_life.py - tests for life.py (DUMMY's mood). Run: python test_life.py"""
 import random
+import re
 from datetime import datetime
 
 
@@ -393,7 +394,7 @@ def test_seq_with_no_names_is_shaped_without_crashing():
 
 # ------------------------------------------------------------------------------- Appy's intents (Part C)
 
-from life import APPY_REACT_GAP_S, APPY_ABOUT_GAP_S, RALLY_MAX, ANSWERS
+from life import APPY_REACT_GAP_S, APPY_ABOUT_GAP_S, RALLY_MAX, ANSWERS, APPY_LOG_N
 
 def _asks(L, n=1):
     for _ in range(n): L.mood.feed("appy_tease")
@@ -565,6 +566,53 @@ def test_a_rally_round_skips_the_gap_but_never_a_gate_and_a_fresh_line_still_wai
     assert L.appy("appy_tease", ctx(can_move=False), round=3) is None    # every gate still holds
     assert L.appy("appy_tease", ctx(calm=True), round=3) is None
     assert L.appy("appy_tease", ctx(), round=RALLY_MAX + 1).report["ended"] is True   # past the cap: only a closer
+
+def test_the_appy_log_says_what_he_picked_and_why():
+    """The page's Appy tab: each of Appy's lines, what he did (or that he didn't answer, and why), the grudge before
+    and after, the options he picked from with their weights, and the roll that kept an exchange going or ended it."""
+    L = life()
+    b = L.appy("appy_tease", ctx(), text="you overgrown toaster")
+    e = L.appy_log[-1]
+    assert (e["intent"], e["text"], e["did"], e["grudge"], e["round"]) == (
+        "appy_tease", "you overgrown toaster", b.report["did"], [0.0, 0.2], 1), e
+    assert e["why"][0] == "a fresh line: he answers in kind", e["why"]
+    assert e["why"][1].startswith("picked from: shook his head at you 2.0, mocked you 1.4"), e["why"]
+    assert e["why"][2] == "grudge 0.20 weights the spiteful ones x1.4", e["why"]
+    t[0] += 3
+    L.appy("appy_tease", ctx(), round=2, text="still a toaster")
+    e = L.appy_log[-1]
+    assert re.match(r"round 2: (kept it going|ended it) \(85% \+ 8% grudge = 93% chance, rolled \d+%\)$", e["why"][0]), e["why"]
+    assert e["grudge"] == [0.2, 0.4] and e["ended"] == (e["why"][0].startswith("round 2: ended")), e
+    t[0] += 3
+    L.appy("appy_tease", ctx(), round=RALLY_MAX, text="last word")
+    assert L.appy_log[-1]["why"][0] == f"round {RALLY_MAX}, the most an exchange goes: he ends it", L.appy_log[-1]
+    L.appy("appy_praise", ctx(can_move=False), text="nice one", gate="a hand is in view")
+    e = L.appy_log[-1]
+    assert (e["did"], e["why"]) == (None, ["a hand is in view"]) and e["grudge"][1] < e["grudge"][0], e
+    t[0] += 1
+    assert L.appy("appy_tease", ctx(), text="puppy") is None                 # inside the minute after his answer
+    assert re.match(r"answered Appy \d+ s ago \(once every 60 s\)$", L.appy_log[-1]["why"][0]), L.appy_log[-1]
+    L.appy("appy_tease", ctx(calm=True), text="focus")
+    assert L.appy_log[-1]["why"] == ["Appy is in focus mode"]
+    snap = L.snapshot(ctx())
+    assert [x["text"] for x in snap["appy"][:2]] == ["focus", "puppy"] and snap["appy_free_in"] > 0, snap["appy"]
+    assert len(L.appy_log) <= APPY_LOG_N
+
+
+def test_the_appy_log_has_his_attitude_to_appys_own_orders():
+    for feeds, said in ((0, "under 0.3: does Appy's order, with a tilt first"),
+                        (2, "0.3-0.6: does Appy's order, slowly, then shakes his head"),
+                        (4, "0.6 or more: he refuses Appy's orders")):
+        L = life(); _asks(L, feeds)
+        b = L.react("yes", ctx(), intent="appy_own", text="Dummy, nod")
+        e = L.appy_log[-1]
+        assert (e["intent"], e["text"], e["did"]) == ("appy_own", "Dummy, nod", b.report["did"]), e
+        assert e["why"][0].endswith(said), e["why"]
+    t[0] += 1                                                     # too soon for another: done plainly, and said why
+    b = L.react("yes", ctx(), intent="appy_own", text="Dummy, nod again")
+    assert b.kind == "gesture" and L.appy_log[-1]["did"] == "did it plainly (yes)", L.appy_log[-1]
+    assert L.appy_log[-1]["why"][0].startswith("answered Appy"), L.appy_log[-1]
+
 
 def test_his_answers_to_appy_vary_round_to_round():
     L = life(); seen = []
