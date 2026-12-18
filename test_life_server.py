@@ -221,7 +221,7 @@ def _eyes():
     HT.fresh, and sees a hand while HT.hand."""
     V = types.SimpleNamespace(table_z=lambda x, y: 5.0, s={}, follow_overlay=None, roll={"zero": 90.0, "sign": 1},
                               tip_cur=None, tip_tgt=None, jaw_deg=None, pose_health=lambda: (True, ""),
-                              status=lambda: {"type": "vision"})
+                              status=lambda: {"type": "vision"}, markers={0: [], 1: [], 2: [], 3: []}, seen=[0, 1, 2, 3])
     HT = types.SimpleNamespace(latest=finger.Observation(time.time()), error="", hz=5, running=True, hand=False,
                                fresh=True, stops=0, available=lambda: (True, ""), on_obs=None)
     HT.start = lambda: setattr(HT, "running", True)
@@ -995,23 +995,43 @@ def test_his_own_moves_are_not_busy_for_appy():
 
 def test_his_own_moves_need_the_camera_on_his_markers():
     """The hand check only means something while the camera looks at the arm. Turned away (Appy's
-    whiteboard), or with the pose unknown, he makes no moves of his own and stops one under way."""
+    whiteboard), or with what it sees unknown, he makes no moves of his own and stops one under way."""
     async def go():
         clk = _Clock(); _alive(clk)
-        sv.V.pose_health = lambda: (False, "no markers visible - pose is stale")
+        sv.V.seen = []                                            # turned away: none of his markers in view
         await _pass(clk, 600.0)
         assert _idle() and S.life_why == "the camera can't see the markers around him", S.life_why
-        def boom(): raise RuntimeError("pose being rebuilt")
-        sv.V.pose_health = boom                                   # unknown is not safe either
+        sv.V.seen = [7, 9]                                        # markers, but not his: still away
         await _pass(clk, 600.0)
         assert _idle() and S.life_why == "the camera can't see the markers around him", S.life_why
-        sv.V.pose_health = lambda: (True, "pose ok")              # the camera simply fine: life goes on
+        sv.V.seen = None                                          # unknown is not safe either
+        await _pass(clk, 600.0)
+        assert _idle() and S.life_why == "the camera can't see the markers around him", S.life_why
+        sv.V.seen = [2]                                           # one of his in view is enough: life goes on
         task = await _until_life_moves(clk)
         assert await _wait(lambda: _off(START[:5]) > 1.0, 5), S.cur
-        sv.V.pose_health = lambda: (False, "no markers visible - pose is stale")
+        sv.V.seen = []
         assert await _wait(task.done, 1.0), "his move went on with the camera turned away"
         held = list(S.cur); await asyncio.sleep(0.6)
         assert _off(held[:5]) < 0.05 and _logged("lost the markers around him"), (held, S.cur)
+    _run(go, life_mode="awake", idle_every=30.0)
+
+
+def test_the_calibration_never_holds_his_own_moves():
+    """Live 18 Dec: the pose's mean reprojection flapped at its 3.0px limit with every marker in view, and each
+    UNHEALTHY verdict stopped a wave as "the camera lost the markers around him". How well the calibration fits
+    is for picks and the CV; his own moves only need the camera looking at him."""
+    async def go():
+        sv.LOGQ.clear()
+        clk = _Clock(); _alive(clk)
+        sv.V.pose_health = lambda: (False, "camera pose unreliable: mean reprojection 3.0px (limit 3.0px)")
+        sv.V.seen = [0, 1, 2]
+        assert sv.markers_seen() and sv.life_gates(time.time()) == "", sv.life_gates(time.time())
+        task = await _until_life_moves(clk)
+        assert await _wait(lambda: _off(START[:5]) > 1.0, 5), S.cur
+        await asyncio.sleep(0.3)
+        assert not _logged("lost the markers around him"), "a calibration verdict stopped him"
+        assert await _wait(task.done, 15) and not _logged("lost the markers around him"), S.life_why
     _run(go, life_mode="awake", idle_every=30.0)
 
 
@@ -1186,11 +1206,11 @@ def test_setspot_saves_the_direction_and_clearspot_removes_it():
         sv.V, _ = _eyes()
         pose = list(START); pose[0] = 120.0; pose[3] = 80.0
         S.cur, S.tgt = list(pose), list(pose)
-        sv.V.pose_health = lambda: (False, "no markers")          # facing it, the camera can't see his markers
+        sv.V.seen = []                                            # facing it, the camera can't see his markers
         await sv.handle(page, {"type": "setspot", "name": "desk"})
         assert "desk" not in (S.cfg.get("spots") or {}) and not sv.CFG_PATH.exists(), S.cfg.get("spots")
         assert _logged('Spot "desk" not saved: the camera can\'t see his markers here')
-        sv.V.pose_health = lambda: (True, "")
+        sv.V.seen = [0, 1, 2, 3]
         S.limp = 0x01                                             # a relaxed base: its target isn't where it is
         await sv.handle(page, {"type": "setspot", "name": "desk"})
         assert "desk" not in (S.cfg.get("spots") or {}) and not sv.CFG_PATH.exists(), S.cfg.get("spots")
@@ -2237,8 +2257,7 @@ def test_chatty_test_mode_keeps_every_safety_gate():
         def gate(): return sv.life_gates(time.time())
         conds = [
             ("hand", lambda: setattr(ht, "hand", True), lambda: setattr(ht, "hand", False)),
-            ("camera away", lambda: setattr(sv.V, "pose_health", lambda: (False, "no markers")),
-                            lambda: setattr(sv.V, "pose_health", lambda: (True, ""))),
+            ("camera away", lambda: setattr(sv.V, "seen", []), lambda: setattr(sv.V, "seen", [0, 1, 2, 3])),
             ("controls", lambda: setattr(S, "manual_at", time.time()), lambda: setattr(S, "manual_at", 0.0)),
             ("Live off", lambda: setattr(S, "live", False), lambda: setattr(S, "live", True)),
             ("no page", lambda: setattr(S, "clients", set()), None),

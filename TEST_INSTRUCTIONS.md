@@ -571,7 +571,8 @@ still (`why still: ...`) or when his next move is due.
     marker is in view. The page says `why still: the camera can't see the markers around him`, and
     a move of his own under way stops where it is. Turn it back: he carries on (eases back to the
     perch if he was stopped mid-move). With the camera simply in place, check that this line never
-    shows while he idles, including when he hangs over a marker.
+    shows while he idles, including when he hangs over a marker, and while the pose badge flips
+    between healthy and unreliable (the calibration is for picks only: it never stops his own moves).
 14. **Page controls during his own move.** While he glances or fidgets, drag the roll slider (or
     press Open/Close, or a jaws or Try button): his move stops at once, the roll stays where you
     put it, and he keeps still for 30 s (`you touched the controls`).

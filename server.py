@@ -2121,9 +2121,13 @@ def life_sight(now):
     return "" if markers_seen() else "away"
 
 def markers_seen():
-    """The camera sees the markers around the arm, so it would see a hand near it (life_sight's 'away' if not)."""
+    """The camera's newest frame shows at least one of the markers around the arm: it is looking at him, so it
+    would see a hand near him (life_sight's 'away' if not: turned to Appy's whiteboard, say). Only where it looks:
+    how well the calibration fits the markers (pose_health) is for picks and the rest of the CV, never for his own
+    moves (live 18 Dec: a mean reprojection flapping at its 3.0px limit stopped his waves with every marker in
+    view). A frozen camera is the hand check's 'blind' (life_sight), checked before this."""
     if V is None: return False
-    try: return bool(V.pose_health()[0])
+    try: return any(i in V.markers for i in V.seen)
     except Exception: return False         # unknown is not safe
 
 def life_gates(now):
@@ -2366,7 +2370,7 @@ def life_tick(now):
     if mode == "off": S.life_resume = False
     if S.life_resume and not why:
         S.life_resume = False
-        if life_pose() == "other": return life_start(life.Behaviour("back", why="the hand has gone"))
+        if life_pose() == "other": return life_start(life.Behaviour("back", why="all clear again"))
     if HEAR is not None and HEAR.s["dry_run"]:
         LIFE.drop_place()           # dry run: nothing Appy causes moves him, no place reaction either (idle moves go on)
     greeted = LIFE.mood.greeted

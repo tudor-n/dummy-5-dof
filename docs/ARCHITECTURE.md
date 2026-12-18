@@ -570,10 +570,13 @@ fails is the reason (`why`) the page shows:
    Try buttons (`LIFE_TOUCH`): follow lets those through, but for life they are a hand on the
    controls, and they also stop a move of his own first (it sets whole poses, so it would undo them);
 9. the hand check can see, and sees no hand (and none for the last 3 s);
-10. the camera is on the arm: `V.pose_health()` is ok, so it sees the markers around him. Turned
-   away (to Appy's whiteboard, say) it would see no hand near the arm however close one was, so
-   no markers, or an unknown pose, holds him still too ("the camera can't see the markers
-   around him"), and stops a move of his own under way, like a hand does.
+10. the camera is on the arm: its newest frame shows at least one of his markers (`markers_seen()`).
+   Turned away (to Appy's whiteboard, say) it would see no hand near the arm however close one
+   was, so none of his markers in view holds him still too ("the camera can't see the markers
+   around him"), and stops a move of his own under way, like a hand does. Only where the camera
+   looks counts here: how well the calibration fits the markers (`V.pose_health()`, the badge) is
+   for picks and the CV, and never holds his own moves (18 Dec: a mean reprojection flapping at
+   its 3.0px limit stopped his waves with every marker in view).
 
 His own move runs as `S.voice_task`, so STOP, manual control, another command, follow, voice off,
 a lost link and the last page closing all cancel it, and it freezes where it is rather than
