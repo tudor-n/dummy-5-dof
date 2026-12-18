@@ -6,7 +6,9 @@
 //   WIFI <ssid>\t<pass>   -> join that network from now on; "WIFI -" forgets it               (USB only)
 //   PAIR                  -> replies "P <key, 64 hex>": the WiFi login key, the old one revoked (USB only)
 //   T f1 ms1 [f2 ms2 ...] -> play tones on the arm's speaker (Hz, ms; 0 Hz = gap); cuts off the last (audio.c)
-//   CAPS                  -> replies "K tone" ("K" if the speaker failed to start): what it can do beyond the above
+//   CAPS                  -> replies "K tone boot" (no "tone" if the speaker failed to start): what it can do beyond the above
+//   BOOT                  -> replies "B <reason> <seconds up> <held|limp>": why it last started, and whether
+//                            it kept holding the servos through that start (see pca_resume)
 #include <stdio.h>
 #include <string.h>
 #include <stdlib.h>
@@ -17,6 +19,7 @@
 #include "driver/uart.h"
 #include "esp_log.h"
 #include "esp_timer.h"
+#include "esp_system.h"
 #include "net.h"
 #include "audio.h"
 
@@ -41,6 +44,7 @@ static float tgt[N] = {90.0, 16.0, 10.0, 72.0, 90.0, 100.0};
 static uint8_t relaxed = 0;   // bit i = channel i has PWM cut (limp, ~0 current)
 static int force_push = 0;
 static int engaged = 0;       // 0 after boot: all servos limp until the server sends an R command (Live ON)
+static int held = 0;          // 1: this start found the PCA9685 still driving the servos and kept it (pca_resume)
 static float lim_lo[N] = {0, 0, 0, 0, 0, 0}, lim_hi[N] = {180, 180, 180, 180, 180, 180};  // set by server: L i lo hi
 
 static float clampf(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
@@ -60,14 +64,59 @@ static void i2c_init(void) {
     ESP_ERROR_CHECK(i2c_driver_install(I2C_NUM, c.mode, 0, 0, 0));
 }
 
+static uint8_t pca_prescale(float freq) {
+    return (uint8_t)floorf(25000000.0f / 4096.0f / freq - 1.0f + 0.5f);
+}
+
 static void pca_init(float freq) {
-    float p = 25000000.0f / 4096.0f / freq - 1.0f;
-    uint8_t prescale = (uint8_t)floorf(p + 0.5f);
+    uint8_t prescale = pca_prescale(freq);
     pca_reg(PCA_MODE1, 0x10);          // sleep
     pca_reg(PCA_PRESCALE, prescale);
     pca_reg(PCA_MODE1, 0x00);          // wake
     vTaskDelay(pdMS_TO_TICKS(5));
     pca_reg(PCA_MODE1, 0x20);          // auto-increment on
+}
+
+// The ESP32 can restart while the PCA9685, on its own supply, stays up: a brownout of the ESP32 alone,
+// a crash, a watchdog, the EN button, a USB port being opened. The PCA9685 then still drives every
+// servo at its last pulse. Going limp there (as a cold start does) drops the arm onto the desk, with
+// the WiFi link gone too, so nobody is there to catch it.
+// So read back what the PCA9685 drives and carry on from there: the pose, and which channels were
+// limp. Only if it is still set up as pca_init left it (awake, auto-increment, 50 Hz); after a power
+// cut it comes up asleep, all outputs off, and the arm is limp already. The 360 gripper is braked
+// (90): it has no position, and one that was driving must not drive on unwatched (dead-man rule).
+static bool pca_resume(float freq) {
+    uint8_t reg = PCA_MODE1, mode1 = 0, pre = 0, b[4 * N];
+    if (i2c_master_write_read_device(I2C_NUM, PCA_ADDR, &reg, 1, &mode1, 1, pdMS_TO_TICKS(100)) != ESP_OK) return false;
+    reg = PCA_PRESCALE;
+    if (i2c_master_write_read_device(I2C_NUM, PCA_ADDR, &reg, 1, &pre, 1, pdMS_TO_TICKS(100)) != ESP_OK) return false;
+    if (mode1 != 0x20 || pre != pca_prescale(freq)) return false;
+    reg = LED0_ON_L;
+    if (i2c_master_write_read_device(I2C_NUM, PCA_ADDR, &reg, 1, b, sizeof(b), pdMS_TO_TICKS(100)) != ESP_OK) return false;
+    relaxed = 0;
+    for (int i = 0; i < N; i++) {
+        uint8_t off_h = b[3 + 4 * i];
+        if (off_h & 0x10) { relaxed |= 1 << i; continue; }      // full OFF: limp, keep the boot pose
+        int pulse = b[2 + 4 * i] | ((off_h & 0x0F) << 8);
+        // the middle of the pulse's step, so pca_push writes back the very same pulse
+        cur[i] = tgt[i] = clampf((pulse + 0.5f - SERVOMIN) * 180.0f / (SERVOMAX - SERVOMIN), 0, 180);
+    }
+    if (!(relaxed & (1 << 5))) cur[5] = tgt[5] = 90.0f;
+    engaged = relaxed != 0x3F;
+    return true;
+}
+
+static const char *reset_name(void) {
+    switch (esp_reset_reason()) {
+    case ESP_RST_POWERON: return "poweron";
+    case ESP_RST_EXT: return "pin";
+    case ESP_RST_SW: return "software";
+    case ESP_RST_PANIC: return "crash";
+    case ESP_RST_INT_WDT: case ESP_RST_TASK_WDT: case ESP_RST_WDT: return "watchdog";
+    case ESP_RST_DEEPSLEEP: return "sleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    default: return "other";
+    }
 }
 
 // All 6 channels in ONE I2C transaction
@@ -112,7 +161,12 @@ static void handle_line(char *s, int fd) {
     } else if (s[0] == 'T' && s[1] == ' ') {          // T f ms [f ms ...]: a sound on the arm's speaker
         audio_play(s + 2);
     } else if (strcmp(s, "CAPS") == 0) {               // older firmware ignores this, so no reply = no speaker
-        reply(fd, audio_ready() ? "K tone\n" : "K\n");   // I2S failed at boot: the laptop plays them
+        reply(fd, audio_ready() ? "K tone boot\n" : "K boot\n");   // I2S failed at boot: the laptop plays them
+    } else if (strcmp(s, "BOOT") == 0) {
+        char out[64];
+        snprintf(out, sizeof(out), "B %s %lld %s\n", reset_name(), (long long)(esp_timer_get_time() / 1000000),
+                 held ? "held" : "limp");
+        reply(fd, out);
     } else if (strncmp(s, "GET", 3) == 0) {
         char out[96];
         snprintf(out, sizeof(out), "S %.1f %.1f %.1f %.1f %.1f %.1f E%d\n",
@@ -141,11 +195,15 @@ void app_main(void) {
     esp_log_level_set("*", ESP_LOG_WARN);
     uart_driver_install(UART_NUM_0, 512, 0, 0, NULL, 0);
     i2c_init();
-    pca_init(50.0f);
-    relaxed = 0x3F;
-    pca_push();                         // all channels OFF: servos stay limp until the UI engages them
+    held = pca_resume(50.0f);           // restarted under a live arm: keep holding it where it is
+    if (held) pca_push();               // the gripper braked at once; the rest is rewritten unchanged
+    else {
+        pca_init(50.0f);
+        relaxed = 0x3F;
+        pca_push();                     // all channels OFF: servos stay limp until the UI engages them
+    }
     audio_start();
-    net_start();                        // after the servos are limp: joining WiFi takes a few seconds
+    net_start();                        // after the servos are settled: joining WiFi takes a few seconds
 
     char line[128]; int len = 0;
     int64_t last = esp_timer_get_time();

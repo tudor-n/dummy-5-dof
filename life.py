@@ -221,6 +221,8 @@ CLOSERS = {
     "appy_about": [(("huh",), "tilted his head one last time", 1.0), (("glance",), "glanced away, done talking", 1.0)],
 }
 WHY = {"appy_tease": "you teased him", "appy_praise": "you praised him", "appy_about": "you were talking about him"}
+APPY_LOG_N = 8                   # his last reactions to Appy kept for the page (what he picked and why); memory only
+OWN_REFUSE_G, OWN_SHAKE_G = 0.6, 0.3     # Appy's own orders: refused from this grudge up / done, then shaken at
 APPY_TEMPO = 0.7                 # done-then-shake: the asked gesture runs this much slower
 
 
@@ -277,6 +279,8 @@ class Life:
         self._about_at = None                # when he last tilted at being talked about
         self._quiet = (23, 8)                # the quiet hours the last ctx carried (for mood_brief)
         self._answer_last = {}               # (intent, going on) -> the answer he last gave Appy
+        self.appy_log = deque(maxlen=APPY_LOG_N)  # his reactions to Appy, newest last: what he picked, and why
+        self._text = ""                      # the line of Appy's being answered (for appy_log)
 
     def _bump(self):
         self._quiet_since = self.clock()
@@ -352,13 +356,19 @@ class Life:
         self._last[reaction] = v[1]
         return v
 
-    def react(self, reaction, ctx, intent="tudor_asked", feed=True):
+    def react(self, reaction, ctx, intent="tudor_asked", feed=True, text=""):
         self._quiet = ctx.quiet
         if feed:                             # Appy's own order is attention, never Tudor's praise, hello or thanks
             self.mood.feed("command" if intent == "appy_own" else FEEDS.get(reaction, "command"))
         self._bump(); self._rest_told = False
         if intent == "appy_own" and not self._appy_calm(ctx) and self._appy_free(ctx):
+            self._text = text
             return self._own_order(reaction, ctx)
+        if intent == "appy_own":             # his own order, too soon after the last or while calm: done plainly
+            g = self.mood.grudge_now()
+            self.note_appy("appy_own", text, f"did it plainly ({reaction})",
+                           [self._calm_why(ctx) or self._gap_why("answered Appy", self._appy_at, ctx)
+                            or "no attitude this time"], g, g)
         if ctx.mode == "off":
             if reaction == "trick":
                 name = self.rng.choice(OFF_TRICKS)
@@ -390,56 +400,108 @@ class Life:
         """Appy's own idea, done with attitude by the grudge: refused / done then shaken at / tilted at first."""
         why, g = "you ordered him about", self.mood.grudge_now()
         self._appy_at = self.clock()
-        if g >= 0.6:
+        gs = f"grudge {g:.2f}"
+        if g >= OWN_REFUSE_G:
             n = self.rng.choice(("shake", "mock"))
             b = self._at_appy((n,), ctx, "refused and shook his head at you" if n == "shake" else "refused and mocked you", why)
             b.report["refused"] = True       # Appy's order not done: the server ends its job not ok
+            self.note_appy("appy_own", self._text, b.report["did"],
+                           [f"{gs} is {OWN_REFUSE_G} or more: he refuses Appy's orders"], g, g)
             return b
         when, names = self._pick(reaction)
         size = 0.7 if when == "low" else 1.0
-        if g >= 0.3:
+        if g >= OWN_SHAKE_G:
             b = self._at_appy(names + ("shake",), ctx, "did it, then shook his head at you", why, size)
             b.look_last, b.tempo = True, b.tempo * APPY_TEMPO
+            self.note_appy("appy_own", self._text, b.report["did"],
+                           [f"{gs} is {OWN_SHAKE_G}-{OWN_REFUSE_G}: does Appy's order, slowly, then shakes his head"], g, g)
             return b
-        return self._at_appy(("huh",) + names, ctx, "did it, with a tilt toward you first", why, size)
+        b = self._at_appy(("huh",) + names, ctx, "did it, with a tilt toward you first", why, size)
+        self.note_appy("appy_own", self._text, b.report["did"],
+                       [f"{gs} is under {OWN_SHAKE_G}: does Appy's order, with a tilt first"], g, g)
+        return b
 
-    def appy(self, intent, ctx, round=1):
+    def appy(self, intent, ctx, round=1, text="", gate=""):
         """Appy said something with no task: a dig, praise or a line about him. The mood always hears the first
         two; he answers only when free (not off, not Appy's focus, not quiet hours, every server gate open).
         round: 1 for a fresh line, which waits out the 60 s gap; n > 1 when Appy answered his last report (the server
         checks reply_to), the same exchange going on: no gap, and he keeps it going with a falling chance (RALLY_GO_ON,
-        a grudge keeps a tease fight going longer), else ends it with a closing gesture. The report says round, ended."""
+        a grudge keeps a tease fight going longer), else ends it with a closing gesture. The report says round, ended.
+        text, gate: Appy's line and the server gate that is shut ('' = none), for appy_log only."""
         self._quiet = ctx.quiet
         about = intent == "appy_about"
+        g0 = self.mood.grudge_now()
         if not about:
             self.mood.feed(intent)
-        if self._appy_calm(ctx) or _placed_off_perch(ctx) or self.resting(ctx.pose):    # placed by hand or told to
-            return None                                         # rest: the mood hears it, he stays put
-        if not ctx.can_move:        # a server gate is shut (Live off, the hush, a hand): the server would drop the
-            return None             # move, so it starts no gap either, or the next line would be dropped too
-        if intent not in ANSWERS:
+        g1 = self.mood.grudge_now()
+
+        def skip(why):
+            self.note_appy(intent, text, None, [why], g0, g1, round=round)
             return None
+        if self._appy_calm(ctx) or _placed_off_perch(ctx) or self.resting(ctx.pose):    # placed by hand or told to
+            return skip(self._calm_why(ctx) or ("a person put him where he is, off the perch" if _placed_off_perch(ctx)
+                                                else "told to rest"))       # rest: the mood hears it, he stays put
+        if not ctx.can_move:        # a server gate is shut (Live off, the hush, a hand): the server would drop the
+            return skip(gate or "he can't move now")   # move, so it starts no gap either, or the next would be dropped too
+        if intent not in ANSWERS:
+            return skip(f"not a kind of line he answers ({intent})")
         now, rally = self.clock(), round > 1
         if not rally:
             if about and not ctx.no_gaps and self._about_at is not None and now - self._about_at < APPY_ABOUT_GAP_S:
-                return None
+                return skip(self._gap_why("tilted his head at talk about him", self._about_at, ctx, APPY_ABOUT_GAP_S))
             if not about and not self._appy_free(ctx):
-                return None
+                return skip(self._gap_why("answered Appy", self._appy_at, ctx))
         if about: self._about_at = now
         else: self._appy_at = now
         self._bump()
         g = self.mood.grudge_now()          # the higher it is, the more he turns his back or mocks, and fights on
-        go_on = round < RALLY_MAX and (not rally or self.rng.random() <
-                                       min(0.95, RALLY_GO_ON.get(round, 0.0) + (0.2 * g if intent == "appy_tease" else 0.0)))
+        chance, roll = None, None
+        if round < RALLY_MAX and rally:
+            chance = min(0.95, RALLY_GO_ON.get(round, 0.0) + (0.2 * g if intent == "appy_tease" else 0.0))
+            roll = self.rng.random()
+        go_on = round < RALLY_MAX and (not rally or roll < chance)
         options = ANSWERS[intent] if go_on else CLOSERS[intent]
         last = self._answer_last.get((intent, go_on))
         fresh = [o for o in options if o[0] != last] or options
-        names, did, w = self.rng.choices(fresh, [1 + 2 * g if o[2] == "g" else o[2] for o in fresh])[0]
+        weights = [1 + 2 * g if o[2] == "g" else o[2] for o in fresh]
+        names, did, w = self.rng.choices(fresh, weights)[0]
         self._answer_last[(intent, go_on)] = names
         why = WHY[intent] + (" back" if rally and intent != "appy_about" else "")
         b = self._at_appy(names, ctx, did, why, away=names[0] == "turn_back")
         b.report.update(round=round, ended=not go_on)
+        reasons = []
+        if not rally:
+            reasons.append("a fresh line: he answers in kind")
+        elif chance is None:
+            reasons.append(f"round {round}, the most an exchange goes: he ends it")
+        else:
+            extra = f" + {0.2 * g:.0%} grudge" if intent == "appy_tease" and g > 0 else ""
+            reasons.append(f"round {round}: {'kept it going' if go_on else 'ended it'} "
+                           f"({RALLY_GO_ON.get(round, 0.0):.0%}{extra} = {chance:.0%} chance, rolled {roll:.0%})")
+        picks = ", ".join(f"{o[1]} {wt:.1f}" for o, wt in zip(fresh, weights))
+        skipped = [o[1] for o in options if o not in fresh]
+        reasons.append(f"picked from: {picks}" + (f" (not {skipped[0]} twice running)" if skipped else ""))
+        if any(o[2] == "g" for o in fresh):
+            reasons.append(f"grudge {g:.2f} weights the spiteful ones x{1 + 2 * g:.1f}")
+        self.note_appy(intent, text, did, reasons, g0, g1, round=round, ended=not go_on)
         return b
+
+    def note_appy(self, intent, text, did, why, g0, g1, **extra):
+        """One reaction to Appy for the page: his line, what he did (None: he didn't answer), why, the grudge
+        before and after. The server adds its own notes (a gate, the dry run) the same way."""
+        self.appy_log.append({"t": self.clock(), "intent": intent, "text": (text or "")[:200], "did": did,
+                              "why": [w for w in why if w], "grudge": [round(g0, 2), round(g1, 2)], **extra})
+
+    def _calm_why(self, ctx):
+        """Why he won't answer Appy at all now (off, Appy's focus, quiet hours), or ''."""
+        return ("life is off" if ctx.mode == "off" else "Appy is in focus mode" if ctx.calm
+                else "quiet hours" if self._quiet_now(ctx) else "")
+
+    def _gap_why(self, what, at, ctx, gap=APPY_REACT_GAP_S):
+        """'answered Appy 23 s ago (one a minute)', while that gap holds, else ''."""
+        if at is None or ctx.no_gaps or self.clock() - at >= gap:
+            return ""
+        return f"{what} {self.clock() - at:.0f} s ago (once every {gap:.0f} s)"
 
     def mood_brief(self):
         m = self.mood
@@ -521,4 +583,7 @@ class Life:
         s["mode"] = ctx.mode
         s["chatty"] = ctx.chatty
         s["next"] = None if ctx.mode == "off" or self._next_idle is None else max(0.0, self._next_idle - self.clock())
+        s["appy"] = list(reversed(self.appy_log))       # his reactions to Appy, newest first
+        s["appy_free_in"] = (0.0 if ctx.no_gaps or self._appy_at is None
+                             else max(0.0, APPY_REACT_GAP_S - (self.clock() - self._appy_at)))
         return s

@@ -86,11 +86,12 @@
     '</div>',
     // right: what it heard / calibration / settings
     '<div class="x" style="left:360px;top:0;width:664px;height:472px">',
-    ' <div class="x pl" data-a="vpage" data-p="heard" style="left:16px;top:10px;width:100px">Heard</div>',
-    ' <div class="x pl" data-a="vpage" data-p="cmds" style="left:122px;top:10px;width:110px">Commands</div>',
-    ' <div class="x pl" data-a="vpage" data-p="cal" style="left:238px;top:10px;width:100px">Calibrate</div>',
-    ' <div class="x pl" data-a="vpage" data-p="set" style="left:344px;top:10px;width:100px">Settings</div>',
-    ' <div class="x pl" data-a="vpage" data-p="per" style="left:450px;top:10px;width:110px">Personality</div>',
+    ' <div class="x pl" data-a="vpage" data-p="heard" style="left:16px;top:10px;width:88px">Heard</div>',
+    ' <div class="x pl" data-a="vpage" data-p="cmds" style="left:110px;top:10px;width:102px">Commands</div>',
+    ' <div class="x pl" data-a="vpage" data-p="cal" style="left:218px;top:10px;width:96px">Calibrate</div>',
+    ' <div class="x pl" data-a="vpage" data-p="set" style="left:320px;top:10px;width:90px">Settings</div>',
+    ' <div class="x pl" data-a="vpage" data-p="per" style="left:416px;top:10px;width:106px">Personality</div>',
+    ' <div class="x pl" data-a="vpage" data-p="appy" style="left:528px;top:10px;width:60px">Appy</div>',
     ' <div id="vclr" class="x tl" data-a="vclr" style="right:16px;top:10px;height:44px;line-height:44px;padding:0 4px">Clear</div>',
     // heard
     ' <div id="vpgheard" class="x" style="left:0;top:64px;width:664px;height:408px">',
@@ -211,6 +212,24 @@
     perSliders(),
     lifeHTML(),
     '  <div id="vfoot" class="x f" style="left:16px;top:388px;width:632px;font-size:11px;line-height:14px;white-space:nowrap;overflow:hidden">' + FOOT + '</div>',
+    ' </div>',
+    // Appy: his grudge, and each of Appy's lines with what he did and why (life.py appy_log)
+    ' <div id="vpgappy" class="x" style="left:0;top:64px;width:664px;height:408px;display:none">',
+    '  <div class="x lb" style="left:16px;top:10px">Grudge at Appy</div>',
+    '  <div id="vagv" class="x m" style="right:16px;top:2px;width:80px;font-size:18px;line-height:24px;text-align:right"></div>',
+    '  <div class="x" style="left:16px;top:30px;width:630px;height:14px;border:1px solid #3a3a3a">',
+    '   <div id="vagb" class="x" style="left:0;top:0;width:0;height:14px;background:#ff6a5c"></div>',
+    '   <div class="x" style="left:189px;top:-3px;width:1px;height:20px;background:#8a8a8a"></div>',
+    '   <div class="x" style="left:378px;top:-3px;width:1px;height:20px;background:#8a8a8a"></div>',
+    '  </div>',
+    '  <div class="x f" style="left:16px;top:50px;font-size:11px;line-height:14px">0</div>',
+    '  <div class="x f" style="left:192px;top:50px;font-size:11px;line-height:14px">0.3 grudging</div>',
+    '  <div class="x f" style="left:381px;top:50px;font-size:11px;line-height:14px">0.6 refuses</div>',
+    '  <div class="x f" style="right:16px;top:50px;font-size:11px;line-height:14px">1</div>',
+    '  <div class="x f" style="left:16px;top:68px;width:632px;font-size:11px;line-height:14px">A dig from Appy adds 0.2, praise takes 0.15 off, and it halves every 2 hours. The higher it is, the more he mocks and turns his back, and the longer he keeps an exchange going. Appy\'s orders: from 0.3 he does them, then shakes his head; from 0.6 he refuses.</div>',
+    '  <div id="vagst" class="x vcv" style="left:16px;top:114px;width:632px;height:20px;font-size:13px;line-height:20px;white-space:nowrap;overflow:hidden"></div>',
+    '  <div class="x lb" style="left:16px;top:146px">What he did, and why</div>',
+    '  <div id="vaglog" class="x scroll" style="left:16px;top:164px;width:632px;height:238px"></div>',
     ' </div>',
     '</div>',
     // microphone picker, over the whole tab
@@ -461,6 +480,34 @@
     });
     txt($('vlev'), ev ? ev : on ? 'nothing yet' : '');
   }
+  var AKIND = { appy_tease: 'teased him', appy_praise: 'praised him', appy_about: 'talked about him', appy_own: 'gave him an order' };
+  function tnode(tag, css, text) { var e = document.createElement(tag); e.style.cssText = css; e.textContent = text; return e; }
+  function renderAppy() {
+    var L = VS && VS.life, on = !!L, g = on ? Math.max(0, Math.min(1, L.grudge || 0)) : 0;
+    pct($('vagb'), 0, Math.round(g * 630));
+    txt($('vagv'), on ? g.toFixed(2) : '');
+    var st = !on ? 'life is not available' : L.why ? 'why still: ' + L.why
+      : L.appy_free_in > 0 ? 'answers Appy again in about ' + Math.ceil(L.appy_free_in) + ' s (once a minute, unless Appy is answering him back)'
+      : 'free to answer Appy';
+    txt($('vagst'), st); A.cls($('vagst'), 'x vcv' + (on && (L.why || L.appy_free_in > 0) ? ' a' : on ? ' g' : ' f'));
+    var log = on ? L.appy || [] : [], k = JSON.stringify(log);
+    var box = $('vaglog'); if (box._k === k) return; box._k = k;
+    while (box.firstChild) box.removeChild(box.firstChild);       // Appy's words are the model's: text nodes only
+    if (!log.length) { box.appendChild(tnode('div', 'font-size:13px;line-height:18px;color:#5c5c5c', on ? 'Nothing from Appy yet.' : '')); return; }
+    each(log, function (e) {
+      var d = new Date(e.t * 1000), rd = e.round > 1 ? ', round ' + e.round + (e.ended ? ', he ended it' : '') : '';
+      var item = tnode('div', 'padding:0 0 10px 0;margin:0 0 10px 0;border-bottom:1px solid #1e1e1e', '');
+      item.appendChild(tnode('div', 'font-size:13px;line-height:18px;color:#fff;white-space:nowrap;overflow:hidden;text-overflow:ellipsis',
+        two(d.getHours()) + ':' + two(d.getMinutes()) + '  Appy ' + (AKIND[e.intent] || e.intent) + rd + '  \u2192  ' + (e.did || (e.intent == 'appy_own' ? "didn't do it" : "didn't answer"))));
+      if (e.text) item.appendChild(tnode('div', 'font-size:12px;line-height:16px;color:#8a8a8a;white-space:nowrap;overflow:hidden;text-overflow:ellipsis',
+        '\u201c' + e.text + '\u201d'));
+      var gr = e.grudge || [0, 0], dg = gr[1] - gr[0];
+      var why = (e.why || []).slice();
+      why.push('grudge ' + gr[0].toFixed(2) + (Math.abs(dg) >= 0.005 ? ' \u2192 ' + gr[1].toFixed(2) : ', unchanged'));
+      each(why, function (w) { item.appendChild(tnode('div', 'font-size:12px;line-height:16px;color:' + (e.did ? '#5c5c5c' : '#ffb020'), '\u00b7 ' + w)); });
+      box.appendChild(item);
+    });
+  }
   function renderPer() {
     var cf = VS && VS.settings; if (!cf) return;
     tog($('vper'), 'on', !!cf.personality); tog($('vclap'), 'on', !!cf.dance_clap);
@@ -513,7 +560,7 @@
     if (A.tab() != 'voice') return;
     dirty = false;
     each(view.querySelectorAll('[data-a=vpage]'), function (e) { tog(e, 'on', e.getAttribute('data-p') == page); });
-    show($('vpgheard'), page == 'heard'); show($('vpgcmds'), page == 'cmds'); show($('vpgcal'), page == 'cal'); show($('vpgset'), page == 'set'); show($('vpgper'), page == 'per');
+    show($('vpgheard'), page == 'heard'); show($('vpgcmds'), page == 'cmds'); show($('vpgcal'), page == 'cal'); show($('vpgset'), page == 'set'); show($('vpgper'), page == 'per'); show($('vpgappy'), page == 'appy');
     show($('vclr'), page == 'heard');
     renderLeft();
     if (micOpen) renderMics();
@@ -521,6 +568,7 @@
     else if (page == 'cal') renderCal();
     else if (page == 'set') renderSet();
     else if (page == 'cmds') renderCmds();
+    else if (page == 'appy') renderAppy();
     else renderPer();
   });
 })();

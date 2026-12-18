@@ -319,6 +319,8 @@ class S:
     hung_up = None        # (ser, why) from the reader thread: that link was found dead (check_link)
     last_write = 0.0      # when the link was last written to (link_heartbeat)
     arm_caps = set()      # what the firmware answered to CAPS at connect: {"tone"} = it has a speaker
+    arm_boot = None       # (reason, seconds up, held) from BOOT at connect, firmware with "boot" in CAPS
+    lost_at = 0.0         # when the link was last given up (link_lost)
     engaged = False; unlock = False; creep = None
     pick_task = None
     # finger follow: target is the (x, y, z) last written, pitch the preferred one for the session
@@ -1201,7 +1203,7 @@ def link_lost(why):
     try: S.ser.close()
     except Exception: pass
     if S.live: S.live_off_why = "link_lost"     # Appy's "live" off event says so (appy_live_tick)
-    S.ser = None; S.live = False
+    S.ser = None; S.live = False; S.lost_at = time.time()
     follow_off("serial link lost")
     voice_cancel()      # a gesture or relax fold must not carry on, and move, once Live is back (his own move is held)
 
@@ -1245,6 +1247,19 @@ async def reconnect_loop():
                 S.cur = pose; S.tgt = list(pose); S.live = False
                 S.tool = tool_from_tgt(); await broadcast(S.tool)
             log("Serial reconnected. Live is OFF - turn it on again.", "warn")
+            say_reboot(time.time() - S.lost_at)
+
+def say_reboot(since_lost):
+    """After a reconnect: the arm restarted while it was gone (the up time is shorter than the gap), so
+    the link drop was the arm going down, not the WiFi. Say why, and whether its servos held."""
+    b = S.arm_boot
+    if not b or b[1] > since_lost + 5: return
+    why, up, held = b
+    what = {"brownout": "its supply dipped (brownout: check the ESP32's charger and the common ground)",
+            "crash": "its firmware crashed", "watchdog": "its firmware hung (watchdog)",
+            "poweron": "it lost power"}.get(why, f"it restarted ({why})")
+    log(f"The arm restarted {up} s ago: {what}. " +
+        ("Its servos held their pose through it." if held else "Its servos went limp."), "warn")
 
 async def broadcast(msg):
     for ws in list(S.clients):
@@ -1642,6 +1657,7 @@ def voice_status():
     if LIFE is not None:        # his mood, for the Personality page; why = what keeps him still ('' = he may move)
         try:
             vs["life"] = LIFE.snapshot(life_ctx(S.life_why)); vs["life"]["events"] = vs["life"]["events"][:5]; vs["life"]["why"] = S.life_why
+            vs["life"]["appy"] = vs["life"]["appy"][:6]                     # the Appy page's log
             sp = S.cfg.get("spots"); vs["life"]["place"] = life_place()      # where Tudor is; the spots saved (their names)
             vs["life"]["spots"] = sorted(n for n in SPOTS if isinstance(sp, dict) and n in sp)
         except Exception as e: log(f"Life: status failed ({type(e).__name__}: {e})", "warn")
@@ -1943,7 +1959,10 @@ async def voice_act(cmd, say, arg=None, ev=None):
     own = ev is not None and ev.get("intent") == "appy_own" and (cmd in GESTURE_FOR or cmd == "trick")
     if own and not HEAR.s["dry_run"]:   # Appy's own idea: never with a hand in view, and a hand stops it (as his own
         why = appy_own_gate(time.time())    # moves); checked before the "no" below, so it never answers Tudor's yes
-        if why: S.gesture_last = f"didn't move: {why}"; return S.gesture_last, False
+        if why:
+            if LIFE is not None:            # for the page's Appy log: his order, and what held him
+                g = LIFE.mood.grudge_now(); LIFE.note_appy("appy_own", ev.get("text", ""), None, [why], g, g)
+            S.gesture_last = f"didn't move: {why}"; return S.gesture_last, False
     if S.voice_ask: voice_answer(False)          # anything else said while a pick waits for yes is a no
     fn, flags = VOICE_DO.get(cmd, (None, ""))
     if HEAR.s["dry_run"] and "q" not in flags: return "dry run, not acted on", True
@@ -1953,7 +1972,7 @@ async def voice_act(cmd, say, arg=None, ev=None):
         if LIFE is None:
             return await voice_gesture(GESTURE_FOR.get(cmd) or random.choice(("nod", "shake", "wave", "bow", "dance")), spoken=True)
         before = S.voice_task
-        r = await life_react(cmd, intent=ev.get("intent") if ev else None)
+        r = await life_react(cmd, intent=ev.get("intent") if ev else None, text=ev.get("text", "") if ev else "")
         t = S.voice_task
         if own and r[1] and t is not before and t is not None and not t.done():
             S.life_task = t; S.life_move = True     # watched as his own: life_tick halts it for a hand, then eases back
@@ -2408,13 +2427,13 @@ def life_feeds(cmd, by):
         S.life_fed[(other, cmd)].pop(0); return False
     S.life_fed[(by, cmd)].append(now); return True
 
-async def life_react(reaction, intent=None):
+async def life_react(reaction, intent=None, text=""):
     """A spoken reaction through Life: it feeds the mood and picks the variant, size and tempo. Down at
     the rest pose, or low over it where a STOP left a rise or settle (life on), he gets up first. intent: Appy's,
     when Appy sent it (None: his own ear). Appy relaying what DUMMY's ear already fed the mood with (in banter)
     doesn't feed it again (life_feeds); Appy's own order may come back as a "seq" with attitude."""
     feed = life_feeds(reaction, "relay") if intent == "tudor_asked" and reaction in life.FEEDS else True
-    b = LIFE.react(reaction, life_ctx(), intent=intent or "tudor_asked", feed=feed); life_save()
+    b = LIFE.react(reaction, life_ctx(), intent=intent or "tudor_asked", feed=feed, text=text); life_save()
     S.life_placed = False               # spoken to: Dozing may settle again later, wherever he is
     if b.kind == "seq": return life_answer(b)
     if life_mode() != "off" and (life_pose() == "rest" or low_over_rest()): return life_rise_and(b)
@@ -2455,14 +2474,18 @@ async def life_appy_said(text, intent, m):
     answer; it moves only as a move of his own, through life_gates(): with a gate closed it is dropped, not queued."""
     if LIFE is None or intent not in APPY_TALK_INTENTS: return None
     why = "life crashed" if S.life_why == "life crashed" else life_gates(time.time())   # no move of his own then
-    b = LIFE.appy(intent, life_ctx(why), round=rally_round(m.get("reply_to"))); life_save()   # the mood hears it, dry run or not
+    b = LIFE.appy(intent, life_ctx(why), round=rally_round(m.get("reply_to")), text=text, gate=why); life_save()   # the mood hears it, dry run or not
     if HEAR is not None and HEAR.s["dry_run"]:               # Tudor testing the link: nothing moves, as for orders
+        if LIFE.appy_log: LIFE.appy_log[-1]["why"].append("dry run: nothing moved")
         log(f'Appy ({intent}): "{text}" -> not done: dry run')
         return "not done: DUMMY's voice is in dry run (his voice settings)", False
     if b is not None and not why:
         life_start(b)
         r = b.report["did"] if b.report else b.why
-    else: r = f"noted (grudge now {LIFE.mood.grudge_now():.2f})"
+    else:                                                   # why he only noted it (the gate, a gap, focus...)
+        e = LIFE.appy_log[-1] if LIFE.appy_log else {}
+        held = f", didn't answer: {e['why'][0]}" if e.get("did") is None and e.get("why") else ""
+        r = f"noted (grudge now {LIFE.mood.grudge_now():.2f}){held}"
     rr = b.report if b is not None and not why and b.report else {}
     tag = f" [rally round {rr['round']}{', he ends it' if rr.get('ended') else ''}]" if rr.get("round", 1) > 1 else ""
     log(f'Appy ({intent}): "{text}" -> {r}{tag}')
@@ -2735,7 +2758,8 @@ def connect_serial(port, wait=HANDSHAKE_S):
     No fixed sleep: opening the port resets the ESP32, and for the first seconds the line can carry
     megabytes of junk with the reply buried in it, so GET is resent and everything read is searched.
     Over WiFi (socket://) connecting resets nothing, so the reply comes at once, and the arm may
-    still be engaged from before: the reply says so."""
+    still be engaged from before: the reply says so. (Over USB too, with firmware that holds the
+    servos through a restart: see pca_resume in src/main.c.)"""
     ser = open_link(port)
     t0 = time.time(); buf = b""; next_get = t0 + 0.3
     while time.time() - t0 < wait:
@@ -2745,17 +2769,31 @@ def connect_serial(port, wait=HANDSHAKE_S):
         st = parse_state(buf)
         if st:
             S.engaged = st[1]
-            try: S.arm_caps = read_caps(ser)
+            try:
+                S.arm_caps = read_caps(ser)
+                S.arm_boot = read_boot(ser) if "boot" in S.arm_caps else None
             except Exception:                   # the link died between GET and CAPS: don't leave it open
                 try: ser.close()
                 except Exception: pass
                 raise
-            S.last_write = time.time()          # CAPS was the last write
+            S.last_write = time.time()          # CAPS or BOOT was the last write
             start_reader(ser)
             return ser, st[0]
     try: ser.close()
     except Exception: pass
     return None, None
+
+BOOT_RE = re.compile(rb"(?:^|\n)B ([a-z]+) (\d+) (held|limp)\r?\n")
+
+def read_boot(ser, wait=CAPS_S):
+    """Why the arm last started, how long ago, and whether it kept holding the servos through it:
+    (reason, seconds, held), or None if it doesn't answer."""
+    ser.write(b"BOOT\n"); t0 = time.time(); buf = b""
+    while time.time() - t0 < wait:
+        buf = (buf + ser.read(4096))[-4096:]
+        m = BOOT_RE.search(buf)
+        if m: return m.group(1).decode(), int(m.group(2)), m.group(3) == b"held"
+    return None
 
 def read_caps(ser, wait=CAPS_S):
     """Ask the firmware what it can do beyond the basics. Old firmware ignores CAPS: an empty set."""
