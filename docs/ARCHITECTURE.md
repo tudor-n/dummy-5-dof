@@ -650,6 +650,13 @@ turn_back, a shake or a mock (the grudge weights turn_back and mock), `appy_prai
 `appy_about` (plain talk about him) with a head tilt at Appy, which has its own `APPY_ABOUT_GAP_S` gap and never blocks
 a comeback. Any other intent is talk, never an order (`APPY_TALK_INTENTS`; a misspelt one is ignored, fail-closed).
 The mood hears teases and praise always, dry run or not; in dry run nothing moves and Appy gets `ok: false`.
+**What he picked, and why** (the Voice tab's **Appy** page): `Life.appy_log` keeps his last `APPY_LOG_N` = 8
+reactions to Appy (memory only): Appy's line, what he did or that he didn't answer, why (the gate or gap that held
+him, focus or quiet hours; for an answer, the options he picked from with their weights, the grudge's share, and for
+round 2+ the chance that kept the exchange going against the roll), and the grudge before and after. Under the grudge
+bar (marks at 0.3 and 0.6, the attitude steps for `appy_own`), the page shows the newest six. The server adds its own
+notes the same way (`note_appy`: an `appy_own` refused at `appy_own_gate`, dry run), and a line he only noted says
+why in its result too ("noted (grudge now 0.45), didn't answer: a hand is in view").
 **The bicker brake:** one Appy-directed reaction per `APPY_REACT_GAP_S` = 60 s. In quiet hours, in Appy's focus
 and in calm he makes no comebacks and shows no attitude: an `appy_own` order is played plainly. "Good boy" heard
 by both ears (DUMMY's own and Appy's relay, which comes after a model turn, or first) feeds the mood and moves him

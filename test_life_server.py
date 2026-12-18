@@ -1489,7 +1489,7 @@ def test_focus_mode_is_calm_in_the_ctx():
         sv.APPY.seen("banter"); assert not sv.life_ctx().calm
         sv.APPY.seen("focus"); assert sv.life_ctx().calm
         r = await _appy(sv.appy_say, {"text": "he's such a golden retriever", "intent": "appy_tease"})
-        assert r["ok"] and r["result"] == "noted (grudge now 0.20)" and _idle(), r   # focus: no comeback
+        assert r["ok"] and r["result"] == "noted (grudge now 0.20), didn't answer: Appy is in focus mode" and _idle(), r   # focus: no comeback
         sv.APPY.last_seen = time.time() - sv.appy_link.APPY_ALIVE_S - 1.0
         assert not sv.life_ctx().calm                                              # Appy gone: its focus is over
     _hooked(go, life_mode="dozing", idle_every=600.0)
@@ -1557,7 +1557,10 @@ def test_a_tease_with_a_gate_closed_moves_nothing_and_queues_nothing():
         _appy_on(); clk = _Clock(); ht = _alive(clk); S.speed = 120.0; _spot("appy", 50.0)
         ht.hand = True; await asyncio.sleep(0.3)
         r = await _appy(sv.appy_say, {"text": "he's such a golden retriever", "intent": "appy_tease"})
-        assert r["ok"] and r["result"] == "noted (grudge now 0.20)" and _idle(), r
+        assert r["ok"] and r["result"] == "noted (grudge now 0.20), didn't answer: a hand is in view" and _idle(), r
+        e = sv.LIFE.appy_log[-1]                       # the page's Appy log says the same, with his line
+        assert (e["did"], e["why"], e["text"], e["grudge"]) == (None, ["a hand is in view"], "he's such a golden retriever",
+                                                                [0.0, 0.2]), e
         ht.hand = False; await asyncio.sleep(0.3); S.hand_at = time.time() - sv.HAND_CLEAR_S - 0.1
         await asyncio.sleep(1.0)
         assert sv.life_gates(time.time()) == "" and _idle() and S.cur == START and not _reports(), (S.life_why, S.cur)
@@ -1606,7 +1609,8 @@ def test_a_second_tease_within_a_minute_only_raises_the_grudge():
         g = sv.LIFE.mood.grudge_now()
         clk.t += 30.0
         r = await _appy(sv.appy_say, {"text": "what a puppy", "intent": "appy_tease"})
-        assert r["ok"] and r["result"] == f"noted (grudge now {sv.LIFE.mood.grudge_now():.2f})", r
+        assert r["ok"] and r["result"] == (f"noted (grudge now {sv.LIFE.mood.grudge_now():.2f}), "
+                                           "didn't answer: answered Appy 30 s ago (once every 60 s)"), r
         assert sv.LIFE.mood.grudge_now() > g and _idle(), (g, S.voice_task)
         await asyncio.sleep(0.5)
         assert _idle() and len(_reports()) == 1, _reports()
