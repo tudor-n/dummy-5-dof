@@ -24,8 +24,8 @@ import server as S
 
 class FakePort:
     """Plays chunks back from read(); `answer` is appended after the first GET once `delay` has passed."""
-    def __init__(self, chunks=(), answer=b"", delay=0.0, caps=b""):
-        self.chunks = list(chunks); self.answer = answer; self.delay = delay; self.caps = caps
+    def __init__(self, chunks=(), answer=b"", delay=0.0, caps=b"", boot=b""):
+        self.chunks = list(chunks); self.answer = answer; self.delay = delay; self.caps = caps; self.boot = boot
         self.t0 = time.time(); self.writes = []; self.closed = False; self.sent = False
 
     def read(self, n):
@@ -35,6 +35,8 @@ class FakePort:
             self.sent = True; return self.answer
         if self.caps and b"CAPS\n" in self.writes:
             c, self.caps = self.caps, b""; return c
+        if self.boot and b"BOOT\n" in self.writes:
+            c, self.boot = self.boot, b""; return c
         time.sleep(0.01); return b""
 
     def write(self, b): self.writes.append(b)
@@ -110,6 +112,42 @@ def test_old_firmware_without_caps_still_connects_and_has_no_tone():
     assert ser is fake and pose == [90.0, 16.0, 10.0, 72.0, 90.0, 100.0]
     assert S.S.arm_caps == set() and time.time() - t < 2.0
     fake.close()
+
+
+def test_handshake_asks_firmware_that_can_say_why_it_started():
+    fake = FakePort(answer=REPLY, caps=b"K tone boot\n", boot=b"B brownout 7 held\n")
+    ser, pose = connect(fake)
+    assert ser is fake and S.S.arm_caps == {"tone", "boot"}
+    assert S.S.arm_boot == ("brownout", 7, True)
+    fake.close()
+
+
+def test_firmware_without_boot_is_not_asked():
+    S.S.arm_boot = ("brownout", 7, True)        # left over from an earlier link
+    fake = FakePort(answer=REPLY, caps=b"K tone\n")
+    ser, pose = connect(fake)
+    assert S.S.arm_boot is None and b"BOOT\n" not in fake.writes
+    fake.close()
+
+
+def test_a_restart_during_the_gap_is_reported_with_its_reason():
+    S.NEWLOGS.clear()
+    S.S.arm_boot = ("brownout", 4, True)
+    S.say_reboot(6.0)
+    assert any("brownout" in e["msg"] and "held" in e["msg"] for e in S.NEWLOGS), S.NEWLOGS
+    S.NEWLOGS.clear()
+    S.S.arm_boot = ("crash", 3, False)
+    S.say_reboot(6.0)
+    assert any("crashed" in e["msg"] and "limp" in e["msg"] for e in S.NEWLOGS), S.NEWLOGS
+
+
+def test_an_arm_that_stayed_up_is_not_reported_as_restarted():
+    S.NEWLOGS.clear()
+    S.S.arm_boot = ("poweron", 3600, False)     # up an hour: it was the WiFi that dropped, not the arm
+    S.say_reboot(6.0)
+    S.S.arm_boot = None
+    S.say_reboot(6.0)
+    assert S.NEWLOGS == []
 
 
 def test_arm_play_needs_a_link_and_tone_firmware():
