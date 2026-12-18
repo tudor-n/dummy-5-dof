@@ -34,8 +34,8 @@ from a web page: from the laptop, or from an old Galaxy Tab propped up next to i
 - **He has a life:** he moves on his own now and then (a slow breath, a glance, a yawn), and he has a
   mood that lasts: praise him and he's livelier for hours, scold him and he's smaller and slower.
   Three modes on the Personality page: Off, Dozing (the default: he sleeps at the rest pose and gets up
-  when you talk to him) and Awake. He never moves on his own with a hand near him or while you're at
-  the controls, and in quiet hours (night, by default) he makes no idle moves, though he still gets
+  when you talk to him) and Awake. He never moves on his own while you're at the controls (turn his
+  life off to work on him or with him: nothing watches for your hands while it's on), and in quiet hours (night, by default) he makes no idle moves, though he still gets
   up and settles. For testing with Appy, a **Chatty test** switch on the same page brings his own
   moves every 20 to 40 s; only the timing changes, every safety check stays.
   With Appy running he also reacts to where you are (a wave at the door when you arrive, a perk when you

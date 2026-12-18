@@ -529,7 +529,7 @@ through an injected `clock` and `wall`, and randomness through an injected `rand
   `life_state.json`.
 - `Ctx` is what the server tells `Life` each time: the mode, whether every gate passed
   (`can_move`), the pose (`rest`, `perch`, `other` or `limp`), the quiet hours (`from == to` means
-  none), `idle_every`, `placed`: a person put the arm where it is, and `hand`: the closed gate is a hand in view.
+  none), `idle_every`, and `placed`: a person put the arm where it is.
 - Two latches keep him obedient. **Told to rest:** `Life.told_to_rest()` (the server calls it for
   the Rest pose button and "Dummy, rest pose", both `rest_seq()`) stops Awake getting up from rest
   until the next `touch()`, `react()` or a mode change seen in `step()`. Meanwhile, down at rest
@@ -540,7 +540,7 @@ through an injected `clock` and `wall`, and randomness through an injected `rand
   `c` flag, follow) and cleared when life next changes his pose (a rise, settle or ease-back, or a
   spoken reaction's rise) or he is spoken to with a reaction. His idle gestures end where they began,
   so they leave it alone.
-- `Behaviour` is what comes back: a `gesture`, a `rise`, a `settle` or a `back` (the server's own ease-back to the perch after a hand stopped him), with jittered keyframes
+- `Behaviour` is what comes back: a `gesture`, a `rise`, a `settle` or a `back` (an ease-back to the perch after he was left facing a spot), with jittered keyframes
   (`gestures.vary`), a size and a tempo shaped by the mood, and a `why` for the log and the page.
 - `Life.react()` picks a variant of a reaction (a hello is a wave, sometimes a wave and a nod; a
   low score gives a smaller, slower one; never the same variant twice running when there's a
@@ -568,15 +568,15 @@ fails is the reason (`why`) the page shows:
 8. nobody used the controls for 30 s (`LIFE_HUSH_S`). A move from a page, STOP (spoken or on the
    page) and turning Live on all start this hush. So do the page's roll, gripper, jaws and gesture
    Try buttons (`LIFE_TOUCH`): follow lets those through, but for life they are a hand on the
-   controls, and they also stop a move of his own first (it sets whole poses, so it would undo them);
-9. the hand check can see, and sees no hand (and none for the last 3 s);
-10. the camera is on the arm: its newest frame shows at least one of his markers (`markers_seen()`).
-   Turned away (to Appy's whiteboard, say) it would see no hand near the arm however close one
-   was, so none of his markers in view holds him still too ("the camera can't see the markers
-   around him"), and stops a move of his own under way, like a hand does. Only where the camera
-   looks counts here: how well the calibration fits the markers (`V.pose_health()`, the badge) is
-   for picks and the CV, and never holds his own moves (18 Dec: a mean reprojection flapping at
-   its 3.0px limit stopped his waves with every marker in view).
+   controls, and they also stop a move of his own first (it sets whole poses, so it would undo them).
+
+**None of the gates uses the camera.** No camera, a camera turned away from his markers, an unhealthy
+calibration or a hand right next to him: he makes his own moves all the same. There is no hand check and no
+marker check on life (18 Dec: both were removed). Working on him or with him, Tudor turns life off (or
+personality off), and that stops a move of his own under way at once (`life_tick`), so a camera gate on top
+was redundant, and it kept stopping his waves for nothing (a calibration verdict flapping at its limit, the
+camera turned to Appy's whiteboard). The camera's own checks (`V.pose_health()`, the badge) still gate picks,
+follow and the rest of the CV.
 
 His own move runs as `S.voice_task`, so STOP, manual control, another command, follow, voice off,
 a lost link and the last page closing all cancel it, and it freezes where it is rather than
@@ -590,18 +590,10 @@ cancelled rise's `finally` resets `S.slow`, so without the hold the rest of the 
 at the slider's speed, with nobody's page open. It lives in `voice_cancel()` so every caller is safe
 by default, including new ones on other branches: **a merge of `fix/wifi-link-lost` must keep the
 hold in its new `link_lost()` path**, which it does as long as that path calls `voice_cancel()`
-(and doesn't cancel `S.voice_task` directly). A spoken rise is still not "his own": a hand in view
+(and doesn't cancel `S.voice_task` directly). A spoken rise is still not "his own": life going off
 doesn't stop it, only the things that cancel any spoken command.
 
-**The hand check shares `HT` with follow.** While life is on and there's a camera, the same hand
-tracker follow uses runs at a low rate (5 Hz) so he can see a hand on the table; follow runs it at
-full rate when it's on. It stops again (unless follow is running) when life is off, or when he
-couldn't move anyway: no page open, Live off or an arm joint relaxed, so MediaPipe isn't run for
-nothing. Started again, it has no look yet, so the blind gate holds him until its first one. Every tick
-records `S.hand_at` when it sees a hand, whatever else is holding him still. A hand in view
-stops a move of his own where it is; so does the check going blind (no camera, an error, or its
-newest look more than 1 s old), because if he can't check he doesn't move. Once the hand has been
-gone 3 s he eases back to the perch, if the hand stopped him halfway somewhere, at 20 °/s.
+The hand tracker (`HT`, MediaPipe) runs only for follow: life never starts it, and follow off stops it.
 
 **Rise, settle and the perch.** The **perch** is the awake pose life holds and gestures from: the
 start pose, unless you saved another with Voice > Personality > **Save perch here** (`setperch`,
@@ -620,10 +612,8 @@ cleared, so "Dummy, undo" can't jump from the perch or the desk to a pose from b
 `corner`, `out`, `unknown`; older than 120 s is `unknown`, and the page shows it as "Tudor: at the bench"). Only
 a change of place, or an arrival (`first_today`, or a numeric `away_s`), makes `Life.presence()` keep an event:
 Appy's 60 s heartbeat with the same place reacts to nothing. `life_tick` turns the event into a "seq" when the gates
-allow it. It waits out only a hand in view (`Ctx.hand`), up to `PLACE_WAIT_S` = 10 s for the hand to go plus
-`HAND_HOLD_S` = 3.5 s (the hand gate stays shut 3 s after the hand has gone, so a hand leaving 9 s in still lets him
-greet); in dry run it is dropped (`Life.drop_place()`: nothing Appy causes moves him); any other closed gate
-(busy, holding something, the controls just used, blind...) drops it at once. A pose a person placed off the perch
+allow it. In dry run it is dropped (`Life.drop_place()`: nothing Appy causes moves him), and a closed gate
+(busy, holding something, the controls just used...) drops it at once, never queued. A pose a person placed off the perch
 (`placed` and pose `other`) gets no place reaction at all: that pose stays set. A greeting saves `greeted` at once,
 so a restart the same day doesn't greet again. The first arrival of the day is a
 wave and a perk (and a nod when he's in a good mood) from the door spot; back after 30 minutes or more away, the
@@ -636,9 +626,7 @@ looks toward the bench spot (in quiet hours the bench reaction still runs, at 0.
 **Spots.** A spot is a direction he looks toward: a base angle and a pitch, saved in `config.json` under `spots`
 (`desk`, `appy`, `bench`, `door`). The Personality page's buttons send `setspot` (tap) and `clearspot` (hold 0.7 s);
 the page status `vs["life"]` carries `place` and `spots` (the names saved). `setspot` is refused while a joint is
-relaxed, with no camera, and when the camera can't see his markers at that pose: facing a spot where he can't
-see his markers would trip the "camera lost the markers" stop and he'd hold there, so save each spot from the
-perch with the markers in view (the `appy` spot above all). A look moves at `LOOK_DPS` = 60 °/s at most (or the
+relaxed; it needs no camera. A look moves at `LOOK_DPS` = 60 °/s at most (or the
 gesture speed if slower) from the perch, 20 °/s (`REST_DESCENT_DPS`) from anywhere else, and is skipped if its
 path would come near the table (`look_clear`). A spot not saved, or one outside the joint limits, skips the look
 and he reacts from where he is. `turn_back` doesn't look first: it swings from the perch, away from the
@@ -659,16 +647,16 @@ him, focus or quiet hours; for an answer, the options he picked from with their 
 round 2+ the chance that kept the exchange going against the roll), and the grudge before and after. Under the grudge
 bar (marks at 0.3 and 0.6, the attitude steps for `appy_own`), the page shows the newest six. The server adds its own
 notes the same way (`note_appy`: an `appy_own` refused at `appy_own_gate`, dry run), and a line he only noted says
-why in its result too ("noted (grudge now 0.45), didn't answer: a hand is in view").
+why in its result too ("noted (grudge now 0.45), didn't answer: you touched the controls").
 **The bicker brake:** one Appy-directed reaction per `APPY_REACT_GAP_S` = 60 s. In quiet hours, in Appy's focus
 and in calm he makes no comebacks and shows no attitude: an `appy_own` order is played plainly. "Good boy" heard
 by both ears (DUMMY's own and Appy's relay, which comes after a model turn, or first) feeds the mood and moves him
 once: `life_feeds()` pairs each hearing with at most one of the other ear's within `FED_PAIR_S` = 30 s, so "good
 boy" said twice still counts twice.
-**Every move Appy causes is hand-gated:** an `appy_own` answer (plain or with attitude) and a tease, praise or
-about reaction never start with a hand in view or within 3 s of one, and a hand stops them, as for his own moves.
-With life off or crashed, no camera or a blind hand check, Appy's own gesture orders are refused ("his own idea"
-needs the check; with life crashed a tease, praise or mention is only noted too), and so they are with follow on,
+**Every move Appy causes goes through the same gates as his own moves** (none of them uses the camera): an
+`appy_own` answer (plain or with attitude) and a tease, praise or about reaction never start in the hush after the
+controls, and life going off stops them. With life off or crashed, Appy's own gesture orders are refused (with
+life crashed a tease, praise or mention is only noted too), and so they are with follow on,
 down at rest after Tudor told him to rest (`Life.resting()`), while he holds something (a dance or a mock would open the gripper on it), while a pick
 waits for Tudor's yes (checked before that "no", so Appy's order never answers the question), and on a pose a person
 placed off the perch (`appy_own_gate`). A tease, praise or about reaction goes through `life_gates()` (holding and
@@ -680,7 +668,7 @@ requests are unchanged.
 reaction, and an `appy_own` answer with attitude; `at` is always `appy`) the server pushes a `report` event to
 Appy: `{did, why, at, mood, ok, interrupted}`, plus `refused: true` on a refusal that played out. Place reactions,
 idle moves and plain `appy_own` orders send none. A move cut short
-(a hand, STOP) reads "<did>, but was stopped partway" with `ok: false, interrupted: true`. Exactly one report however
+(STOP, life off) reads "<did>, but was stopped partway" with `ok: false, interrupted: true`. Exactly one report however
 it ends: a task cancelled before it first ran (a STOP in the same loop turn) never reaches `life_seq`, so the task's
 done-callback (`life_task`) sends it then (`Behaviour.reported` keeps it to one). See docs/APPY.md.
 
@@ -699,7 +687,7 @@ saved spot's button is lit; `vs["life"]["spots"]` lists them).
 
 `test_life.py` checks `life.py` on its own (decay, persistence, variants, the settle timer, nothing
 unprompted when the server says no). `test_life_server.py` runs the server's side against the real
-control loop: the gates, the hush, the hand check, rise and settle, voice winning, and STOP.
+control loop: the gates (and that none of them needs the camera), the hush, rise and settle, voice winning, and STOP.
 
 ## Frames and the chain of trust
 

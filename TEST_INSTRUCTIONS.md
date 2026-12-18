@@ -525,16 +525,15 @@ puzzled head tilt and a rising "hm?".
 ### 8g. His own life (branch `feat/dummy-life`)
 
 Offline first: `test_life.py` and `test_life_server.py` both end in `N/N passed`. For the bench
-you need the camera on (he checks for hands with it), a page open, Live on, and the arm engaged
+you need a page open, Live on, and the arm engaged (no camera: his own moves never use it)
 and on the start pose or the rest pose. Voice > Personality shows his mood, and under it why he's
 still (`why still: ...`) or when his next move is due.
 
 1. **Awake.** Set the mode to Awake. Leave the controls alone for 30 s. Expect him to get up to
    the perch if he was at rest, and to make a small idle move (a breath, a glance, a fidget)
-   within about 3 minutes (set "Idle moves" to 30 s to see it sooner). Put a hand on the table in
-   the camera's view: he freezes where he is, the page says `a hand is in view`, and if he was
-   mid-move he eases back to the perch about 3 s after the hand is gone. Nothing moves while it's
-   there.
+   within about 3 minutes (set "Idle moves" to 30 s to see it sooner). Set the mode to Off mid-move:
+   he stops where he is. That is how you work on him or with him: life off (nothing watches for your
+   hands while it is on).
 2. **Dozing.** Set the mode to Dozing and put him on the perch (Start pose), then leave
    everything alone for 2 minutes. Expect a slow yawn, then he folds down onto the desk
    slowly. Push a joint by hand: it resists (engaged, not limp). Say "Dummy, good boy": he gets up
@@ -567,12 +566,11 @@ still (`why still: ...`) or when his next move is due.
 12. **Stopped part way up.** In Dozing at rest, say "Dummy, good boy" and press STOP while he is
     still coming straight up off the desk. Then say "Dummy, hello": he goes on straight up (slowly)
     and then waves. Before, he refused with "no room (the table)" and stayed down there.
-13. **Camera turned away.** In Awake, turn the camera away from the arm (to the whiteboard) so no
-    marker is in view. The page says `why still: the camera can't see the markers around him`, and
-    a move of his own under way stops where it is. Turn it back: he carries on (eases back to the
-    perch if he was stopped mid-move). With the camera simply in place, check that this line never
-    shows while he idles, including when he hangs over a marker, and while the pose badge flips
-    between healthy and unreliable (the calibration is for picks only: it never stops his own moves).
+13. **No camera needed.** In Awake, turn the camera away from the arm (to the whiteboard), or stop it
+    (`--no-camera`), and put a hand on the table next to him: he goes on with his idle moves, and a
+    move of his own under way runs to its end. The page never says anything about the camera, the
+    markers or a hand in `why still`, and the pose badge flipping between healthy and unreliable
+    changes nothing for him (the calibration is for picks only).
 14. **Page controls during his own move.** While he glances or fidgets, drag the roll slider (or
     press Open/Close, or a jaws or Try button): his move stops at once, the roll stays where you
     put it, and he keeps still for 30 s (`you touched the controls`).
@@ -585,29 +583,24 @@ still (`why still: ...`) or when his next move is due.
 **Watch him and Appy interact (chatty test mode).** Turn on **Chatty test** at the top of
 Voice -> Personality. The idle line turns amber and reads `CHATTY TEST: 20-40 s`. Set the mode
 to Awake (Dozing settles him on the desk after 2 min alone, and at rest he makes no idle moves),
-Live on, the camera on the arm. Talk to Appy and watch: his own moves come every 20 to 40 s,
-and Appy's commands cut them short at once. Check the safety is the same as in step 1 onwards:
-a hand in view stops him, touching the controls hushes him for 30 s, the camera turned away keeps
-him still, and quiet hours still win over chatty. Turn it off when you're done (it is saved in
+Live on. Talk to Appy and watch: his own moves come every 20 to 40 s, and Appy's commands cut
+them short at once. Check the gates are the same as in step 1 onwards: touching the controls hushes
+him for 30 s, life off stops him, and quiet hours still win over chatty. Turn it off when you're done (it is saved in
 voice.json and stays on across restarts).
 
 ### 8h. Places, spots, and Appy (branch `feat/dummy-life-bc`)
 
 Offline first: `test_life.py`, `test_gestures.py`, `test_life_server.py` and `test_appy_link.py` each end in
-`N/N passed`. For the bench you need the camera on, a page open, Live on, the arm engaged on the perch, Appy
-running (banter) and DUMMY's mode Awake. Turn on **Chatty test** only if you want idle moves meanwhile.
+`N/N passed`. For the bench you need a page open, Live on, the arm engaged on the perch, Appy running (banter) and DUMMY's
+mode Awake (DUMMY's camera is not needed). Turn on **Chatty test** only if you want idle moves meanwhile.
 
 1. **Save the spots, from the perch.** Voice > Personality shows "Save:" then Perch / Desk / Appy / Bench / Door.
    A tap saves the arm's pose as that spot (it never moves him there). For each spot in turn: put him on the
-   perch, jog only the base (and pitch) to face the direction, keep his markers in the camera's view, tap its
-   button. The button lights and the log says `Spot "<name>" saved here`. If the log says
-   `Spot "<name>" not saved: the camera can't see his markers here`, it was refused: move less far, or turn the
-   camera. With the camera off (or a joint relaxed) every save is refused: that's by design. Hold a lit button
-   for a second: `Spot "<name>" cleared`, button off.
-2. **The appy spot keeps the markers in view.** Say "Dummy, wave" from Appy (`appy_own`) a few times and watch
-   him face the Appy spot: the page must never say `the camera lost the markers`, and he must come back to the
-   perch afterwards. If it does say it, the spot's markers are out of view: clear it and save it again with the
-   markers visible. (A spot he can't see his markers at makes him hold there until the camera sees them.)
+   perch, jog only the base (and pitch) to face the direction, tap its button. The button lights and the log
+   says `Spot "<name>" saved here`. It works with the camera off or turned away; with a joint relaxed the save
+   is refused. Hold a lit button for a second: `Spot "<name>" cleared`, button off.
+2. **The appy spot.** Say "Dummy, wave" from Appy (`appy_own`) a few times and watch him face the Appy spot
+   and come back to the perch afterwards, wherever the camera points.
 3. **Places.** With Appy's camera on, walk: arrive at the door the first time that day (he looks at the door,
    waves and perks, bigger when he likes you); come back later after 30 minutes or more away (he waves and
    perks toward where you are now: the desk spot at the desk, the bench spot at the workbench, the door only
@@ -615,12 +608,11 @@ running (banter) and DUMMY's mode Awake. Turn on **Chatty test** only if you wan
    lively), stand in the corner (a glance), leave (a sad droop, only when he likes you). Standing still for
    minutes must not repeat anything (Appy's heartbeat). Before each move he looks toward the spot at 60 °/s from
    the perch; with a spot unsaved he reacts from the perch. Afterwards his next idle move eases him back to the
-   perch. A place event that comes with a hand in view waits up to 10 s for the hand to go, then is dropped (a
-   hand leaving at 9 s still gets its greeting, about 3 s later, once the hand check lets him move);
-   with any other reason to keep still (holding something, the controls just used, busy) it is dropped at once.
-4. **Hand during a look.** During a look or a mock, put a hand in view: he stops where he is, Appy gets a
-   `report` with `ok: false`, `interrupted: true`, "..., but was stopped partway", and he eases back to the perch
-   about 3 s after the hand has gone. Nothing of Appy's starts with a hand in view.
+   perch. A place event that comes with a reason to keep still (holding something, the controls just used,
+   busy) is dropped at once.
+4. **Stopped during a look.** During a look or a mock, set the mode to Off (or press STOP): he stops where he is,
+   and Appy gets a `report` with `ok: false`, `interrupted: true`, "..., but was stopped partway". A hand in view
+   changes nothing: nothing watches for hands while life is on.
 5. **Tease and praise.** Only Appy moves the grudge: each `appy_tease` raises it (+0.2), each `appy_praise`
    lowers it (-0.15), and it halves every 2 hours. Your "good boy" and "bad boy" move only your score, never the
    grudge. At a low grudge (the grudge bar near empty), have Appy tease him: he shakes his head, mocks, or turns
@@ -642,8 +634,8 @@ running (banter) and DUMMY's mode Awake. Turn on **Chatty test** only if you wan
    at most once a minute, outside calm only.
 8. **The brake and dry run.** Tease twice within a minute: one comeback. Turn voice **Dry run** on: Appy's words
    change the mood bars but nothing moves, and Appy's orders answer `ok: false`. Walk from the desk to the bench:
-   no place reaction either (the page still shows where you are). With life off, or the camera
-   off, `appy_own` orders are refused; "Dummy, wave" from Tudor still waves.
+   no place reaction either (the page still shows where you are). With life off, `appy_own` orders
+   are refused (with the camera off they go as usual); "Dummy, wave" from Tudor still waves.
 9. **One good boy.** Say "good boy" in banter so both ears hear it (DUMMY's own and Appy's relay, which can come
    many seconds later): one dance, and the happy bar rises once. Say it twice, a few seconds apart: it rises twice.
 10. **The report line Appy says.** Appy says a short line from each `report` (`did`, `why`): "He turned his back
