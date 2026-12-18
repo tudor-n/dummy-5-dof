@@ -32,7 +32,10 @@ WiFi. Nothing else in the wiring changes. Without the laptop's USB, the common g
 the PCA9685's GND only, so check that wire is there. One behaviour differs: pulling the laptop's
 USB powers the ESP32 down and the arm goes limp, but a dropped WiFi link leaves the ESP32 powered,
 holding its last command - including a gripper that was squeezing. Keep the servo PSU's switch in
-reach. **The grounds must be common** and the servo rail must never be fed from
+reach. If the ESP32 itself restarts (a brownout of its charger, a crash, the EN button) while the
+PCA9685 stays powered, it reads back what the PCA9685 is driving and keeps holding that pose,
+gripper braked, instead of going limp; the app's log then says the arm restarted, and why. A real
+power-down of the PCA9685 too still drops the arm: no firmware can hold servos with no PWM. **The grounds must be common** and the servo rail must never be fed from
 USB - six MG996R under load will brown out the ESP32 and the symptom looks like random
 joint jumps, not like a power problem.
 

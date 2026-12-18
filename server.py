@@ -319,6 +319,8 @@ class S:
     hung_up = None        # (ser, why) from the reader thread: that link was found dead (check_link)
     last_write = 0.0      # when the link was last written to (link_heartbeat)
     arm_caps = set()      # what the firmware answered to CAPS at connect: {"tone"} = it has a speaker
+    arm_boot = None       # (reason, seconds up, held) from BOOT at connect, firmware with "boot" in CAPS
+    lost_at = 0.0         # when the link was last given up (link_lost)
     engaged = False; unlock = False; creep = None
     pick_task = None
     # finger follow: target is the (x, y, z) last written, pitch the preferred one for the session
@@ -1201,7 +1203,7 @@ def link_lost(why):
     try: S.ser.close()
     except Exception: pass
     if S.live: S.live_off_why = "link_lost"     # Appy's "live" off event says so (appy_live_tick)
-    S.ser = None; S.live = False
+    S.ser = None; S.live = False; S.lost_at = time.time()
     follow_off("serial link lost")
     voice_cancel()      # a gesture or relax fold must not carry on, and move, once Live is back (his own move is held)
 
@@ -1245,6 +1247,19 @@ async def reconnect_loop():
                 S.cur = pose; S.tgt = list(pose); S.live = False
                 S.tool = tool_from_tgt(); await broadcast(S.tool)
             log("Serial reconnected. Live is OFF - turn it on again.", "warn")
+            say_reboot(time.time() - S.lost_at)
+
+def say_reboot(since_lost):
+    """After a reconnect: the arm restarted while it was gone (the up time is shorter than the gap), so
+    the link drop was the arm going down, not the WiFi. Say why, and whether its servos held."""
+    b = S.arm_boot
+    if not b or b[1] > since_lost + 5: return
+    why, up, held = b
+    what = {"brownout": "its supply dipped (brownout: check the ESP32's charger and the common ground)",
+            "crash": "its firmware crashed", "watchdog": "its firmware hung (watchdog)",
+            "poweron": "it lost power"}.get(why, f"it restarted ({why})")
+    log(f"The arm restarted {up} s ago: {what}. " +
+        ("Its servos held their pose through it." if held else "Its servos went limp."), "warn")
 
 async def broadcast(msg):
     for ws in list(S.clients):
@@ -2731,7 +2746,8 @@ def connect_serial(port, wait=HANDSHAKE_S):
     No fixed sleep: opening the port resets the ESP32, and for the first seconds the line can carry
     megabytes of junk with the reply buried in it, so GET is resent and everything read is searched.
     Over WiFi (socket://) connecting resets nothing, so the reply comes at once, and the arm may
-    still be engaged from before: the reply says so."""
+    still be engaged from before: the reply says so. (Over USB too, with firmware that holds the
+    servos through a restart: see pca_resume in src/main.c.)"""
     ser = open_link(port)
     t0 = time.time(); buf = b""; next_get = t0 + 0.3
     while time.time() - t0 < wait:
@@ -2741,17 +2757,31 @@ def connect_serial(port, wait=HANDSHAKE_S):
         st = parse_state(buf)
         if st:
             S.engaged = st[1]
-            try: S.arm_caps = read_caps(ser)
+            try:
+                S.arm_caps = read_caps(ser)
+                S.arm_boot = read_boot(ser) if "boot" in S.arm_caps else None
             except Exception:                   # the link died between GET and CAPS: don't leave it open
                 try: ser.close()
                 except Exception: pass
                 raise
-            S.last_write = time.time()          # CAPS was the last write
+            S.last_write = time.time()          # CAPS or BOOT was the last write
             start_reader(ser)
             return ser, st[0]
     try: ser.close()
     except Exception: pass
     return None, None
+
+BOOT_RE = re.compile(rb"(?:^|\n)B ([a-z]+) (\d+) (held|limp)\r?\n")
+
+def read_boot(ser, wait=CAPS_S):
+    """Why the arm last started, how long ago, and whether it kept holding the servos through it:
+    (reason, seconds, held), or None if it doesn't answer."""
+    ser.write(b"BOOT\n"); t0 = time.time(); buf = b""
+    while time.time() - t0 < wait:
+        buf = (buf + ser.read(4096))[-4096:]
+        m = BOOT_RE.search(buf)
+        if m: return m.group(1).decode(), int(m.group(2)), m.group(3) == b"held"
+    return None
 
 def read_caps(ser, wait=CAPS_S):
     """Ask the firmware what it can do beyond the basics. Old firmware ignores CAPS: an empty set."""
