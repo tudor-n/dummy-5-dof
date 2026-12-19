@@ -455,7 +455,20 @@ def test_appy_own_order_is_plain_in_focus():
         L, b = _own(g, calm=True)
         assert b.kind == "gesture" and b.names == ("nod",) and b.report is None and not b.spot
     L = life(); _asks(L, 4); L.appy("appy_tease", ctx())
-    b = L.react("yes", ctx(), intent="appy_own"); assert b.kind == "gesture"    # inside the cooldown
+    b = L.react("yes", ctx(calm=True), intent="appy_own"); assert b.kind == "gesture"   # focus beats the grudge
+
+def test_appy_own_order_inside_the_gap_is_refused_at_a_high_grudge():
+    """Appy's order right after a dig and his comeback, the usual way it comes: at 0.6 or more he refuses it
+    anyway (a refusal is a small move, and the fight just now is the reason). Below that it is done plainly."""
+    L = life(); _asks(L, 2); L.appy("appy_tease", ctx())       # comeback: the 60 s gap starts, grudge ~0.6
+    _asks(L, 1); assert L.mood.grudge_now() >= 0.6
+    t[0] += 5
+    b = L.react("hello", ctx(), intent="appy_own", text="Dummy, wave")
+    assert b.kind == "seq" and b.report.get("refused") is True, b
+    assert L.appy_log[-1]["did"].startswith("refused"), L.appy_log[-1]
+    L = life(); L.appy("appy_tease", ctx())                    # grudge 0.2: inside the gap, done plainly
+    t[0] += 5
+    b = L.react("hello", ctx(), intent="appy_own"); assert b.kind == "gesture" and b.report is None
 
 def test_appy_own_order_is_plain_in_quiet_hours_and_starts_no_cooldown():
     L = life(); _asks(L, 4); b = L.react("yes", ctx(quiet=(0, 23)), intent="appy_own")
@@ -615,7 +628,11 @@ def test_the_appy_log_has_his_attitude_to_appys_own_orders():
         e = L.appy_log[-1]
         assert (e["intent"], e["text"], e["did"]) == ("appy_own", "Dummy, nod", b.report["did"].replace("you", "Appy")), e
         assert e["why"][0].endswith(said), e["why"]
-    t[0] += 1                                                     # too soon for another: done plainly, and said why
+    t[0] += 1                                                     # too soon for another, at grudge 0.8: still refused
+    b = L.react("yes", ctx(), intent="appy_own", text="Dummy, nod again")
+    assert b.report["refused"] and L.appy_log[-1]["did"].startswith("refused"), L.appy_log[-1]
+    L = life(); L.react("yes", ctx(), intent="appy_own", text="Dummy, nod")
+    t[0] += 1                                                     # too soon, at grudge 0: done plainly, and said why
     b = L.react("yes", ctx(), intent="appy_own", text="Dummy, nod again")
     assert b.kind == "gesture" and L.appy_log[-1]["did"] == "did it plainly (yes)", L.appy_log[-1]
     assert L.appy_log[-1]["why"][0].startswith("answered Appy"), L.appy_log[-1]

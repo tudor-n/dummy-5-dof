@@ -636,7 +636,8 @@ in Appy's focus and in quiet hours too (easing back isn't seeking attention, and
 **Appy's intents.** `Life.appy(intent, ctx)` and `react(..., intent)` serve `POST /appy/say`'s `intent`.
 `tudor_asked` is Tudor's relayed request and unchanged. `appy_own` (Appy's own idea) is answered by the grudge:
 below 0.3 a head tilt at Appy and then the gesture, from 0.3 a slower gesture and then a shake of the head, from 0.6
-a refusal (a shake or a mock) that ends Appy's job `ok: false` ("refused: <did>"). `appy_tease` is answered with a
+a refusal (a shake or a mock) that ends Appy's job `ok: false` ("refused: <did>"); from 0.6 he refuses even
+inside the 60 s gap after his last answer to Appy, where a lower grudge gets the order done plainly. `appy_tease` is answered with a
 turn_back, a shake or a mock (the grudge weights turn_back and mock), `appy_praise` with a pleased bounce, and
 `appy_about` (plain talk about him) with a head tilt at Appy, which has its own `APPY_ABOUT_GAP_S` gap and never blocks
 a comeback. Any other intent is talk, never an order (`APPY_TALK_INTENTS`; a misspelt one is ignored, fail-closed).
