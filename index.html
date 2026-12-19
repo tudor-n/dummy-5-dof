@@ -368,8 +368,12 @@ function render(){renderQueued=false;lastRender=now();for(var i=0;i<renderers.le
 // ---- the 1024x600 frame: native on the tablet, scaled to fit anywhere else ----
 function fitApp(){
  var W=window.innerWidth,H=window.innerHeight,app=$('app');
- if(W==1024&&H==600){tf(app,'');return;}
- var s=Math.min(W/1024,H/600),x=Math.round((W-1024*s)/2),y=Math.round((H-600*s)/2);
+ var s=Math.min(W/1024,H/600);
+ // about 1:1 (the tablet, or the desktop window, which zooms the page to fit): no transform, only
+ // centred. WebKitGTK draws a layer under a scale() at 1x and stretches it, so long lists blurred
+ if(Math.abs(s-1)<0.01){tf(app,'');app.style.left=Math.max(0,Math.round((W-1024)/2))+'px';app.style.top=Math.max(0,Math.round((H-600)/2))+'px';return;}
+ var x=Math.round((W-1024*s)/2),y=Math.round((H-600*s)/2);
+ app.style.left=app.style.top='0';
  tf(app,'translate('+x+'px,'+y+'px) scale('+s+')');
 }
 fitApp();
