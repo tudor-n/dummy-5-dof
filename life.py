@@ -357,7 +357,9 @@ class Life:
         if feed:                             # Appy's own order is attention, never Tudor's praise, hello or thanks
             self.mood.feed("command" if intent == "appy_own" else FEEDS.get(reaction, "command"))
         self._bump(); self._rest_told = False
-        if intent == "appy_own" and not self._appy_calm(ctx) and self._appy_free(ctx):
+        if intent == "appy_own" and not self._appy_calm(ctx) and (
+                self._appy_free(ctx) or self.mood.grudge_now() >= OWN_REFUSE_G):
+            # an order right after a dig and his comeback (inside the gap) is still refused at a high grudge
             self._text = text
             return self._own_order(reaction, ctx)
         if intent == "appy_own":             # his own order, too soon after the last or while calm: done plainly

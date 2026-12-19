@@ -51,7 +51,7 @@ Report:
 
 `report {did, why, at, mood, ok, interrupted, refused?}` is what DUMMY did at Appy: his answer to a tease, praise
 or mention (`appy_tease`, `appy_praise`, `appy_about`), and an `appy_own` order answered with attitude (a tilt
-first, a shake after, or a refusal). A plain `appy_own` order (Appy's focus, quiet hours, inside the 60 s brake)
+first, a shake after, or a refusal). A plain `appy_own` order (Appy's focus, quiet hours, inside the 60 s brake below grudge 0.6)
 has only its `done`; his own idle moves and his reactions to where Tudor is send no report. Each answer sends
 exactly one report however it ends, even one stopped before it began. `did`: what he did,
 past tense ("turned his back on you", "mocked you"); `why`: what set it off ("you teased him"); `at`: always
@@ -76,7 +76,8 @@ feels), `appy_own` (Appy's own idea: a gesture only), `appy_tease` and `appy_pra
 orders), `appy_about` (plain talk about him: a head tilt at Appy, with its own 60 s gap that never blocks a
 comeback). **Any other intent is talk**, never an order. The mood hears teases and praise; he answers with attitude
 by his grudge (see docs/ARCHITECTURE.md > Life), but at most once per 60 s (the bicker brake), never in quiet
-hours, Appy's focus or with life off: then an `appy_own` order plays plainly.
+hours, Appy's focus or with life off: then an `appy_own` order plays plainly. One exception: at grudge 0.6 or more
+he refuses an `appy_own` order even inside the brake, since it usually comes right after a dig and his comeback.
 
 Every move Appy causes (an `appy_own` answer, plain or with attitude; a tease, praise or about reaction) goes
 through the same gates as his own moves, none of which uses the camera: it never starts in the 30 s hush after
