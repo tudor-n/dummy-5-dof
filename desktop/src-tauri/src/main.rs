@@ -31,7 +31,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder, WindowEvent};
 
 const MAIN: &str = "main";
 const APP_ID: &str = "dev.dummy.desktop";
@@ -381,16 +381,36 @@ fn trim_log(path: &Path) {
     }
 }
 
+/// The zoom that fits the arm UI's 1024x600 frame into a window of this size (logical pixels).
+fn fit_zoom(w: f64, h: f64) -> f64 {
+    let z = (w / 1024.0).min(h / 600.0);
+    if z.is_finite() && z > 0.0 { z } else { 1.0 }
+}
+
+/// The arm UI is zoomed to fit the window, not stretched by its own CSS scale(): WebKitGTK draws
+/// a layer under a CSS scale at 1x and stretches the bitmap, so a page with a long list (it
+/// scrolls on a layer of its own: Commands, Appy) went blurry. Page zoom lays the page out at the
+/// window's size, so it draws sharp. The start page is the window's own, at 1.
+fn refit(w: &WebviewWindow) {
+    let arm = w.url().map(|u| u.scheme() == "http").unwrap_or(false);
+    let zoom = match (arm, w.inner_size(), w.scale_factor()) {
+        (true, Ok(size), Ok(k)) => fit_zoom(size.width as f64 / k, size.height as f64 / k),
+        _ => 1.0,
+    };
+    let _ = w.set_zoom(zoom);
+}
+
 fn main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
-    WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
+    let w = WebviewWindowBuilder::new(app, MAIN, WebviewUrl::App("index.html".into()))
         .title("DUMMY")
-        // 1024x600 at 1.25: the arm UI scales its frame to fit, so this shows it edge to edge.
+        // 1024x600 at 1.25: the arm UI is zoomed to fit (refit), so this shows it edge to edge.
         .inner_size(1280.0, 750.0)
         .min_inner_size(640.0, 375.0)
         .center()
         .theme(Some(tauri::Theme::Dark))
         .background_color(tauri::window::Color(0, 0, 0, 255))
         .on_page_load(|w, p| {
+            refit(&w);
             if p.event() == PageLoadEvent::Finished && p.url().scheme() != "http" {
                 let state = w.app_handle().state::<Arc<State>>();
                 let mut start = state.start_url.lock().unwrap();
@@ -401,7 +421,14 @@ fn main_window(app: &AppHandle) -> tauri::Result<WebviewWindow> {
                 }
             }
         })
-        .build()
+        .build()?;
+    let for_events = w.clone();
+    w.on_window_event(move |e| {
+        if matches!(e, WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. }) {
+            refit(&for_events);
+        }
+    });
+    Ok(w)
 }
 
 fn main() {
@@ -482,6 +509,15 @@ mod tests {
         assert_eq!(failure_kind("Cannot open /dev/ttyUSB0: [Errno 16] Device or resource busy"), "busy");
         assert_eq!(failure_kind("OSError: [Errno 98] error while attempting to bind: address already in use"), "port");
         assert_eq!(failure_kind("Traceback ..."), "exit");
+    }
+
+    #[test]
+    fn zooms() {
+        assert_eq!(fit_zoom(1024.0, 600.0), 1.0);
+        assert_eq!(fit_zoom(1280.0, 750.0), 1.25);
+        assert_eq!(fit_zoom(1920.0, 750.0), 1.25);    // wide: the height decides
+        assert_eq!(fit_zoom(640.0, 1000.0), 0.625);   // tall: the width decides
+        assert_eq!(fit_zoom(0.0, 0.0), 1.0);          // minimised
     }
 
     #[test]
