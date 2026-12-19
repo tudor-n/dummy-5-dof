@@ -31,10 +31,11 @@ DEFAULT_SETTINGS = {
     # outline each detection with MobileSAM (weights/mobile_sam.pt, ~40 MB, downloaded on first use):
     # the grasp point and jaw angle then come from the object itself, not from its box
     "detect_segment": True,
-    # the YOLO-World weights: a file in the repo root, or in weights/ (where a missing one downloads to).
-    # On the bench frame the medium v2 found both pairs of pliers for "yellow pliers" (0.67, 0.52), where
-    # the small v1 found one, plus three boxes on its parts; 12 ms a frame on the GPU
-    "detect_model": "yolov8m-worldv2.pt",
+    # the detector's weights: a file in the repo root, or in weights/ (where a missing one downloads to).
+    # yoloe-* is YOLOE, anything else YOLO-World. On a bench frame with a 9 V battery on the mat, YOLOE-26m
+    # gave "battery" 0.21 where the medium YOLO-World v2 (yolov8m-worldv2.pt) found nothing over 0.01;
+    # ~30 ms a frame on the GPU. Its text encoder (~250 MB) also downloads to weights/ on first use.
+    "detect_model": "yoloe-26m-seg.pt",
     # where "bring it to me" holds what was picked: toward the operator, up, a little to their right
     "handover_x": 310.0, "handover_y": 30.0, "handover_z": 240.0, "handover_pitch": -15.0,
     "show_grid": True, "show_tip": True, "show_markers": True,
@@ -1081,19 +1082,50 @@ class Vision:
         (self.here / "weights").mkdir(exist_ok=True)
         return str(self.here / "weights" / name)
 
+    # YOLOE's text encoder, by the "text_model" in its weights. Kept in weights/: ultralytics would download it
+    # into the working folder and load it again on every new prompt.
+    TEXT_ENCODERS = {"mobileclip": "mobileclip_blt.ts", "mobileclip2": "mobileclip2_b.ts"}
+
+    @staticmethod
+    def _is_yoloe(name):
+        return Path(name).name.lower().startswith("yoloe")
+
+    def _open_model(self, name):
+        """The detector `name`: YOLOE for yoloe-*, YOLO-World otherwise."""
+        if not self._is_yoloe(name):
+            from ultralytics import YOLOWorld
+            return YOLOWorld(self._model_path(name))
+        from ultralytics import YOLOE
+        m = YOLOE(self._model_path(name))
+        enc = self.TEXT_ENCODERS.get(str(getattr(m.model, "text_model", "mobileclip:blt")).split(":")[0])
+        if enc:
+            from ultralytics.nn.text_model import MobileCLIPTS
+            from ultralytics.utils.downloads import attempt_download_asset
+            import torch
+            self.log(f"Loading YOLOE's text encoder {enc} (the first time downloads ~250 MB)...")
+            m.model.clip_model = MobileCLIPTS(torch.device("cpu"), weight=attempt_download_asset(self._model_path(enc)))
+        return m
+
+    def _set_classes(self, model, name, names):
+        """YOLOE (`name` is which detector `model` is) takes its classes as embeddings, made here with the
+        encoder _open_model gave it. YOLO-World makes its own (and keeps a clip_model too)."""
+        if self._is_yoloe(name) and getattr(model.model, "clip_model", None) is not None:
+            model.set_classes(names, model.model.get_text_pe(names, cache_clip_model=True))
+        else:
+            model.set_classes(names)
+
     def _load_model(self, name):
-        """YOLO-World `name`, or the old small model when that can't be had (offline, say). (model, name)."""
-        from ultralytics import YOLOWorld
-        self.log(f"Loading YOLO-World {name} (the first time downloads it)...")
+        """The detector `name`, or the old small YOLO-World when that can't be had (offline, say). (model, name)."""
+        self.log(f"Loading {name} (the first time downloads it)...")
         try:
-            m = YOLOWorld(self._model_path(name)); self.log("YOLO-World ready."); return m, name
+            m = self._open_model(name); self.log(f"{name} ready."); return m, name
         except Exception as e:
             if name == self.FALLBACK_MODEL: raise
             self.log(f"{name} unavailable ({e}); using {self.FALLBACK_MODEL}", "warn")
-            return YOLOWorld(self._model_path(self.FALLBACK_MODEL)), self.FALLBACK_MODEL
+            return self._open_model(self.FALLBACK_MODEL), self.FALLBACK_MODEL
 
     def _detect_loop(self):
-        model, applied, sam, want = None, None, None, None
+        model, loaded, applied, sam, want = None, None, None, None, None
         while self.running:
             if not self.detect_on or self.rvec is None or self.frame is None:
                 # stale detections would stay drawn on the stream and stay pickable after Detect is switched off
@@ -1102,9 +1134,9 @@ class Vision:
             try:
                 if model is None or want != self.s.get("detect_model"):
                     want = self.s.get("detect_model") or self.FALLBACK_MODEL
-                    model, _ = self._load_model(want); applied = None
+                    model, loaded = self._load_model(want); applied = None
                 if applied != self.prompts:
-                    model.set_classes(self.prompts); applied = list(self.prompts); self.tracks.clear()
+                    self._set_classes(model, loaded, self.prompts); applied = list(self.prompts); self.tracks.clear()
                 frame, frame_t = self.frame, self.frame_t
                 boxes = []
                 # agnostic: one object found as both "pen" and "pencil" is one box, not two

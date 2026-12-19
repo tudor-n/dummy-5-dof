@@ -407,8 +407,88 @@ def test_an_unavailable_model_falls_back_to_the_old_one_and_a_new_setting_reload
         else: sys.modules["ultralytics"] = saved
 
 
+class _Yoloe(_Model):
+    """Stands in for YOLOE: takes its classes as text embeddings, which its inner model makes with the
+    text encoder it was handed in clip_model (with cache_clip_model, else it would build its own)."""
+    loaded = []
+    def __init__(self, path, *a, **k):
+        super().__init__(); _Yoloe.loaded.append(path)
+        outer = self
+        class Inner:
+            text_model = "mobileclip2:b"; clip_model = None
+            def get_text_pe(self, names, cache_clip_model=False):
+                assert cache_clip_model and self.clip_model is not None, "would build (and download) its own encoder"
+                outer.encoded = list(names); return ("pe", tuple(names))
+        self.model = Inner()
+    def set_classes(self, names, embeddings=None):
+        assert embeddings == ("pe", tuple(names)), embeddings
+        super().set_classes(names)
+
+
+def run_with(modules, vis, secs=0.4):
+    saved = {k: sys.modules.get(k) for k in modules}
+    sys.modules.update(modules)
+    vis.detect_on = True; vis.running = True
+    t = threading.Thread(target=vis._detect_loop, daemon=True); t.start()
+    try: time.sleep(secs)
+    finally:
+        vis.running = False; t.join(2)
+        for k, v in saved.items():
+            if v is None: sys.modules.pop(k, None)
+            else: sys.modules[k] = v
+
+
+def test_a_yoloe_model_loads_its_text_encoder_from_weights_once():
+    import tempfile
+    from pathlib import Path
+    encoders, fetched = [], []
+    def fetch(path): fetched.append(path); return path
+    class Encoder:
+        def __init__(self, device, weight): encoders.append(weight)
+    with tempfile.TemporaryDirectory() as d:
+        vis = scene(); vis.here = Path(d)
+        vis.s["detect_model"] = "yoloe-26m-seg.pt"; vis.s["detect_segment"] = False
+        _Yoloe.loaded = []; _Model.BOXES = [(box_at(vis, 200, 0), 0.6, 0)]
+        vis.prompts = ["battery"]
+        run_with({"ultralytics": types.SimpleNamespace(YOLOE=_Yoloe, YOLOWorld=_Model),
+                  "ultralytics.nn.text_model": types.SimpleNamespace(MobileCLIPTS=Encoder),
+                  "ultralytics.utils.downloads": types.SimpleNamespace(attempt_download_asset=fetch)}, vis)
+        want = str(Path(d) / "weights" / "mobileclip2_b.ts")
+        assert _Yoloe.loaded == [str(Path(d) / "weights" / "yoloe-26m-seg.pt")], _Yoloe.loaded
+        assert fetched == [want] and encoders == [want], (fetched, encoders)
+        assert vis.dets and vis.dets[0]["name"] == "battery", vis.dets
+
+
+def test_yolo_world_keeps_taking_plain_names_after_a_new_prompt():
+    class World(_Model):
+        def __init__(self, *a, **k):
+            super().__init__(); self.model = types.SimpleNamespace(clip_model=None)
+        def set_classes(self, names):     # like YOLOWorld: no embeddings, and it caches its own CLIP
+            super().set_classes(names); self.model.clip_model = object()
+    vis = scene(); vis.s["detect_segment"] = False
+    _Model.BOXES = [(box_at(vis, 200, 0), 0.6, 0)]
+    vis.prompts = ["pen"]
+    def change(): time.sleep(0.2); vis.prompts = ["cup"]
+    threading.Thread(target=change, daemon=True).start()
+    run_with({"ultralytics": types.SimpleNamespace(YOLOE=_Yoloe, YOLOWorld=World)}, vis, secs=0.5)
+    assert vis.detect_on and vis.dets and vis.dets[0]["name"] == "cup", (vis.detect_on, vis.dets)
+
+
+def test_a_yoloe_model_that_cant_load_falls_back_to_yolo_world():
+    class Broken(_Yoloe):
+        def __init__(self, path, *a, **k): raise RuntimeError("no network")
+    vis = scene(); logs = []
+    vis.log = lambda m, l="info": logs.append((l, m))
+    vis.s["detect_model"] = "yoloe-26m-seg.pt"; vis.s["detect_segment"] = False
+    _Model.BOXES = [(box_at(vis, 200, 0), 0.6, 0)]
+    vis.prompts = ["pen"]
+    run_with({"ultralytics": types.SimpleNamespace(YOLOE=Broken, YOLOWorld=_Model)}, vis)
+    assert vis.dets and vis.dets[0]["name"] == "pen", vis.dets
+    assert any(l == "warn" and "unavailable" in m for l, m in logs), logs
+
+
 def main():
-    tests = [(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
+    tests =[(n, f) for n, f in sorted(globals().items()) if n.startswith("test_") and callable(f)]
     fails = []
     for name, fn in tests:
         try:
