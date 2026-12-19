@@ -12,6 +12,7 @@ Mood only changes size, tempo, variant and earcon pitch. It never refuses a real
 """
 
 import random
+import re
 import time
 from collections import deque
 from dataclasses import dataclass
@@ -217,6 +218,14 @@ CLOSERS = {
     "appy_praise": [(("perk",), "gave you one last happy bounce", 1.0), (("bow",), "bowed, and that was that", 1.0)],
     "appy_about": [(("huh",), "tilted his head one last time", 1.0), (("glance",), "glanced away, done talking", 1.0)],
 }
+
+
+def for_page(did):
+    """His answer as the page shows it. The report goes to Appy, so it says "mocked you"; Tudor reads the page,
+    where that "you" reads as him: there it is "mocked Appy"."""
+    return re.sub(r"\byou\b", "Appy", did) if did else did
+
+
 WHY = {"appy_tease": "you teased him", "appy_praise": "you praised him", "appy_about": "you were talking about him"}
 APPY_LOG_N = 8                   # his last reactions to Appy kept for the page (what he picked and why); memory only
 OWN_REFUSE_G, OWN_SHAKE_G = 0.6, 0.3     # Appy's own orders: refused from this grudge up / done, then shaken at
@@ -474,8 +483,8 @@ class Life:
             extra = f" + {0.2 * g:.0%} grudge" if intent == "appy_tease" and g > 0 else ""
             reasons.append(f"round {round}: {'kept it going' if go_on else 'ended it'} "
                            f"({RALLY_GO_ON.get(round, 0.0):.0%}{extra} = {chance:.0%} chance, rolled {roll:.0%})")
-        picks = ", ".join(f"{o[1]} {wt:.1f}" for o, wt in zip(fresh, weights))
-        skipped = [o[1] for o in options if o not in fresh]
+        picks = ", ".join(f"{for_page(o[1])} {wt:.1f}" for o, wt in zip(fresh, weights))
+        skipped = [for_page(o[1]) for o in options if o not in fresh]
         reasons.append(f"picked from: {picks}" + (f" (not {skipped[0]} twice running)" if skipped else ""))
         if any(o[2] == "g" for o in fresh):
             reasons.append(f"grudge {g:.2f} weights the spiteful ones x{1 + 2 * g:.1f}")
@@ -485,7 +494,7 @@ class Life:
     def note_appy(self, intent, text, did, why, g0, g1, **extra):
         """One reaction to Appy for the page: his line, what he did (None: he didn't answer), why, the grudge
         before and after. The server adds its own notes (a gate, the dry run) the same way."""
-        self.appy_log.append({"t": self.clock(), "intent": intent, "text": (text or "")[:200], "did": did,
+        self.appy_log.append({"t": self.clock(), "intent": intent, "text": (text or "")[:200], "did": for_page(did),
                               "why": [w for w in why if w], "grudge": [round(g0, 2), round(g1, 2)], **extra})
 
     def _calm_why(self, ctx):
