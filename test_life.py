@@ -559,6 +559,21 @@ def test_a_rally_round_skips_the_gap_but_never_a_gate_and_a_fresh_line_still_wai
     assert L.appy("appy_tease", ctx(calm=True), round=3) is None
     assert L.appy("appy_tease", ctx(), round=RALLY_MAX + 1).report["ended"] is True   # past the cap: only a closer
 
+def test_the_page_names_appy_where_the_report_says_you():
+    """The report goes to Appy, so it says "mocked you"; the page is read by Tudor, so there it is "mocked Appy"."""
+    for _ in range(20):
+        L = life()
+        b = L.appy("appy_tease", ctx(), text="toaster")
+        e = L.appy_log[-1]
+        assert " you" in b.report["did"], b.report
+        assert " you" not in e["did"] and "Appy" in e["did"], e
+        assert "you " not in e["why"][1] and not e["why"][1].endswith("you"), e["why"]
+    L = life(); L.mood.feed("appy_tease"); L.mood.feed("appy_tease"); L.mood.feed("appy_tease")
+    b = L.react("wave", ctx(), intent="appy_own", text="wave, toaster")
+    assert b.report["did"] in ("refused and shook his head at you", "refused and mocked you"), b.report
+    assert L.appy_log[-1]["did"] == b.report["did"].replace("you", "Appy"), L.appy_log[-1]
+
+
 def test_the_appy_log_says_what_he_picked_and_why():
     """The page's Appy tab: each of Appy's lines, what he did (or that he didn't answer, and why), the grudge before
     and after, the options he picked from with their weights, and the roll that kept an exchange going or ended it."""
@@ -566,9 +581,9 @@ def test_the_appy_log_says_what_he_picked_and_why():
     b = L.appy("appy_tease", ctx(), text="you overgrown toaster")
     e = L.appy_log[-1]
     assert (e["intent"], e["text"], e["did"], e["grudge"], e["round"]) == (
-        "appy_tease", "you overgrown toaster", b.report["did"], [0.0, 0.2], 1), e
+        "appy_tease", "you overgrown toaster", b.report["did"].replace("you", "Appy"), [0.0, 0.2], 1), e
     assert e["why"][0] == "a fresh line: he answers in kind", e["why"]
-    assert e["why"][1].startswith("picked from: shook his head at you 2.0, mocked you 1.4"), e["why"]
+    assert e["why"][1].startswith("picked from: shook his head at Appy 2.0, mocked Appy 1.4"), e["why"]
     assert e["why"][2] == "grudge 0.20 weights the spiteful ones x1.4", e["why"]
     t[0] += 3
     L.appy("appy_tease", ctx(), round=2, text="still a toaster")
@@ -598,7 +613,7 @@ def test_the_appy_log_has_his_attitude_to_appys_own_orders():
         L = life(); _asks(L, feeds)
         b = L.react("yes", ctx(), intent="appy_own", text="Dummy, nod")
         e = L.appy_log[-1]
-        assert (e["intent"], e["text"], e["did"]) == ("appy_own", "Dummy, nod", b.report["did"]), e
+        assert (e["intent"], e["text"], e["did"]) == ("appy_own", "Dummy, nod", b.report["did"].replace("you", "Appy")), e
         assert e["why"][0].endswith(said), e["why"]
     t[0] += 1                                                     # too soon for another: done plainly, and said why
     b = L.react("yes", ctx(), intent="appy_own", text="Dummy, nod again")
