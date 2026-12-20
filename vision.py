@@ -277,7 +277,10 @@ def find_camera(sysfs="/sys/class/video4linux"):
     A laptop's built-in webcam is also a USB device, so "USB" alone doesn't tell them apart;
     what does is that it sits on a port the firmware marks "fixed". Each camera also exposes
     a second, metadata-only node, so only nodes with index 0 are real capture devices.
-    Falls back to a name without "integrated", then to the first camera, then to 0.
+    Falls back to a name without "integrated". Never the laptop's own webcam: it can't see the
+    table, and Appy needs it for the desk (2026-12-20: with the arm's camera unplugged, DUMMY
+    served the laptop's picture and Appy took it for the workbench). Nothing else plugged in:
+    index None, and DUMMY runs without vision.
     Returns (index, name, reason).
     """
     def read(p):
@@ -294,8 +297,7 @@ def find_camera(sysfs="/sys/class/video4linux"):
         if rem == "removable": return idx, name, "on a removable USB port"
     for idx, name, rem in found:
         if rem != "fixed" and "integrated" not in name.lower(): return idx, name, "not the built-in webcam"
-    if found: return found[0][0], found[0][1], "the only kind found"
-    return 0, "", "none listed, using the default"
+    return None, "", "no camera but the laptop's own webcam, which DUMMY never uses"
 
 
 class Vision:

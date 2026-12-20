@@ -1044,7 +1044,7 @@ def follow_on():
     voice_cancel()      # a spoken relax folding the arm must not go limp under a follow
     S.life_placed = True                # wherever follow leaves the arm, a person put it there
     def no(why): log(f"Follow refused: {why}", "err"); return why
-    if V is None: return no("vision is not running (camera files missing, --no-camera, or OpenCV not installed)")
+    if V is None: return no("vision is not running (no arm camera plugged in, camera files missing, --no-camera, or OpenCV not installed)")
     ok, why = V.pose_health()
     if not ok: return no(f"{why}. The arm would hover over the wrong spot - fix the pose first")
     if not S.live: return no("Live is OFF, the arm would not move")
@@ -1510,7 +1510,7 @@ async def handle(ws, m):
     elif V is None and t in ("cam_click", "goto_click", "pick_click", "pick_detected", "put_down", "vset", "cam_auto", "detect", "pose_lock", "follow_z",
                              "marker_record", "marker_apply", "marker_reset", "marker_tape",
                              "roll_zero", "roll_flip", "jaws"):
-        log("Vision is not running (camera files missing, --no-camera, or OpenCV not installed).", "err")
+        log("Vision is not running (no arm camera plugged in, camera files missing, --no-camera, or OpenCV not installed).", "err")
     elif t == "follow_z":
         if m.get("preset") in FOLLOW_PRESETS:
             S.follow_nudge = None; set_follow_hover(FOLLOW_PRESETS[m["preset"]])
@@ -3042,8 +3042,9 @@ def main():
                 cam = 0
                 if sys.platform.startswith("linux"):
                     cam, name, why = find_camera()
-                    print(f"Camera {cam} ({name or 'unnamed'}): {why}. Override with --camera N")
-            V = Vision(HERE, cam, log); V.can_pick = can_pick
+                    if cam is None: print(f"Vision disabled: {why}. Plug in the arm's camera and restart.")
+                    else: print(f"Camera {cam} ({name or 'unnamed'}): {why}. Override with --camera N")
+            if cam is not None: V = Vision(HERE, cam, log); V.can_pick = can_pick
         except Exception as e:
             print("Vision disabled:", e)
     S.tool = tool_from_tgt()
