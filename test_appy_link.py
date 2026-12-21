@@ -162,7 +162,8 @@ class _Hear:
 
 def _run(scenario, page=True, live=False, limp=0x3F, **hear):
     keep = ("ser", "live", "speed", "clients", "follow", "cur", "tgt", "limp", "pick_task", "voice_task", "gesture",
-            "gesture_home", "held", "voice_ask", "engaged", "port", "up_at", "lost_at")
+            "gesture_home", "held", "voice_ask", "engaged", "port", "up_at", "lost_at",
+            "tool", "link_err")
     saved = {k: copy.copy(getattr(S, k)) for k in keep}; saved_g = (sv.HEAR, sv.V, sv.APPY)
 
     async def main():

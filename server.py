@@ -2776,7 +2776,7 @@ def arm_link():
     (the ESP32's USB cable): the same "://" test open_link and link_heartbeat go by."""
     if S.port is None: return "sim"
     if S.ser is None: return None
-    return "wifi" if "://" in S.port else "usb"
+    return "wifi" if "://" in S.port else "usb"     # any URL-style port is WiFi: only --wifi (or auto-detect's wifi_url) makes one
 
 def appy_arm_tick():
     """The arm's link changing (lost, back, USB <-> WiFi) is news for Appy: an "arm" event, so it reads
