@@ -162,7 +162,7 @@ class _Hear:
 
 def _run(scenario, page=True, live=False, limp=0x3F, **hear):
     keep = ("ser", "live", "speed", "clients", "follow", "cur", "tgt", "limp", "pick_task", "voice_task", "gesture",
-            "gesture_home", "held", "voice_ask", "engaged", "port")
+            "gesture_home", "held", "voice_ask", "engaged", "port", "up_at", "lost_at")
     saved = {k: copy.copy(getattr(S, k)) for k in keep}; saved_g = (sv.HEAR, sv.V, sv.APPY)
 
     async def main():
@@ -313,6 +313,76 @@ def test_wake_refused_while_the_arm_link_is_lost():
         assert any("isn't connected" in e["msg"] for e in sv.LOGQ), "no word on why Live stayed off"
         await sv.handle(page, {"type": "live", "on": False})         # off is always fine
         assert S.live is False
+    _run(go)
+
+
+def test_state_says_how_long_he_and_the_arm_link_have_been_up():
+    """For the Lab Hub's DUMMY card: uptime_s (this process), arm_link (usb / wifi / sim / null when lost)
+    and arm_up_s (since the link last came up; null when lost or sim)."""
+    saved = sv.STARTED
+    async def go(c):
+        st = await _get(c, "/appy/state")                            # --sim: no port
+        assert st["arm_link"] == "sim" and st["arm_up_s"] is None, st
+        assert isinstance(st["uptime_s"], int) and 3600 <= st["uptime_s"] < 3700, st
+        S.port, S.ser, S.up_at = "/dev/ttyACM0", _Ser(), time.monotonic() - 42.5     # the USB cable, up 42 s
+        st = await _get(c, "/appy/state")
+        assert st["arm"] == "up" and st["arm_link"] == "usb" and st["arm_up_s"] == 42, st
+        S.ser = _Dead(); sv.ser_write(b"GET\n")                    # the link dies
+        st = await _get(c, "/appy/state")
+        assert st["arm"] == "lost" and st["arm_link"] is None and st["arm_up_s"] is None and S.up_at is None, st
+        assert st["uptime_s"] >= 3600, st                           # the server itself is still up
+        S.port, S.ser, S.up_at = sv.wifi_url(sv.WIFI_HOST), _Ser(), time.monotonic() - 7
+        st = await _get(c, "/appy/state")
+        assert st["arm_link"] == "wifi" and st["arm_up_s"] == 7, st
+    try:
+        sv.STARTED = time.monotonic() - 3600
+        _run(go)
+    finally: sv.STARTED = saved
+
+
+def test_a_reconnect_restarts_the_arm_link_clock():
+    saved = sv.connect_serial
+    async def go(c):
+        S.port, S.ser, S.up_at = "/dev/ttyACM0", None, None
+        assert (await _get(c, "/appy/state"))["arm_up_s"] is None
+        sv.connect_serial = lambda port: (_Ser(), list(START))      # the cable back in, the arm answering
+        rc = asyncio.create_task(sv.reconnect_loop())
+        try:
+            t0 = asyncio.get_running_loop().time()
+            while S.ser is None and asyncio.get_running_loop().time() - t0 < 5: await asyncio.sleep(0.05)
+        finally: rc.cancel()
+        st = await _get(c, "/appy/state")
+        assert st["arm"] == "up" and st["arm_link"] == "usb" and st["arm_up_s"] == 0, st
+        assert S.up_at is not None and time.monotonic() - S.up_at < 1
+    try: _run(go)
+    finally: sv.connect_serial = saved
+
+
+def test_the_arm_link_changing_is_an_event():
+    """Appy re-reads /appy/state on news: the link going, coming back or moving between USB and WiFi is an
+    "arm" event with the new arm_link. Nothing changing (or the first look) sends none."""
+    async def arms(c, n):
+        t0 = asyncio.get_running_loop().time()
+        while asyncio.get_running_loop().time() - t0 < 5:
+            got = [x["link"] for x in (await _get(c, "/appy/events?since=0&wait=0"))["events"] if x["kind"] == "arm"]
+            if len(got) >= n: return got
+            await asyncio.sleep(0.02)
+        return got
+    async def go(c):
+        await asyncio.sleep(0.1)
+        assert await arms(c, 1) == [], "the first look is no news"           # sim at the start
+        S.port, S.ser = "/dev/ttyACM0", _Ser()                               # the cable
+        assert await arms(c, 1) == ["usb"]
+        await asyncio.sleep(0.1); assert await arms(c, 2) == ["usb"], "nothing changed: no event"
+        S.ser = _Dead(); sv.ser_write(b"GET\n")                              # the link dies
+        assert await arms(c, 2) == ["usb", None]
+        assert (await _get(c, "/appy/state"))["arm_link"] is None
+        S.ser = _Ser()                                                       # what reconnect_loop does
+        assert await arms(c, 3) == ["usb", None, "usb"]
+        S.port = sv.wifi_url(sv.WIFI_HOST)                                   # over WiFi now
+        assert await arms(c, 4) == ["usb", None, "usb", "wifi"]
+        S.port, S.ser = None, None                                           # (and back to no arm)
+        assert await arms(c, 5) == ["usb", None, "usb", "wifi", "sim"]
     _run(go)
 
 

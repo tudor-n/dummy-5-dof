@@ -22,6 +22,7 @@ except ImportError:
     serial = None
 
 HERE = Path(__file__).parent
+STARTED = time.monotonic()   # when this process started: /appy/state uptime_s
 CFG_PATH = HERE / "config.json"
 START_POSE = [90.0, 16.0, 10.0, 72.0, 90.0, 100.0]  # must match firmware power-on pose
 # ...but its gripper value is no pose: on the 360 gripper 100 means "open slowly", which drives the jaws
@@ -320,6 +321,7 @@ class S:
     arm_caps = set()      # what the firmware answered to CAPS at connect: {"tone"} = it has a speaker
     arm_boot = None       # (reason, seconds up, held) from BOOT at connect, firmware with "boot" in CAPS
     lost_at = 0.0         # when the link was last given up (link_lost)
+    up_at = None          # time.monotonic() when the link last came up (main, reconnect_loop); None until then
     engaged = False; unlock = False; creep = None
     pick_task = None
     # finger follow: target is the (x, y, z) last written, pitch the preferred one for the session
@@ -1198,7 +1200,7 @@ def link_lost(why):
     try: S.ser.close()
     except Exception: pass
     if S.live: S.live_off_why = "link_lost"     # Appy's "live" off event says so (appy_live_tick)
-    S.ser = None; S.live = False; S.lost_at = time.time()
+    S.ser = None; S.live = False; S.lost_at = time.time(); S.up_at = None
     follow_off("serial link lost")
     voice_cancel()      # a gesture or relax fold must not carry on, and move, once Live is back (his own move is held)
 
@@ -1236,7 +1238,7 @@ async def reconnect_loop():
                 continue
             S.link_err = None
             if ser is None: continue        # opened, but the firmware never answered GET: try again
-            S.ser = ser; push_limits()
+            S.ser = ser; S.up_at = time.monotonic(); push_limits()
             if S.ser is None: continue      # it dropped again at once
             if pose and len(pose) == 6:
                 S.cur = pose; S.tgt = list(pose); S.live = False
@@ -1276,6 +1278,7 @@ async def control_loop():
         now = time.time(); dt = now - last; last = now
         check_link()
         appy_live_tick()        # after check_link: a lost link that turns Live off is news for Appy this tick
+        appy_arm_tick()         # ... and so is the link itself going or coming back
         if S.follow_nudge and V is not None: follow_nudge_tick(now, dt)
         if S.voice_ptt and now > S.voice_ptt:     # push to talk whose release never arrived
             S.voice_ptt = 0.0
@@ -2767,6 +2770,21 @@ def appy_live_tick():
         APPY.push("live", on=S.live, **why)    # why="link_lost": the arm's link took it down (never turned back on)
     APPY.live_was = S.live; S.live_off_why = None
 
+def arm_link():
+    """How the arm is linked now: "sim" (--sim: no port at all), None while a real arm's link is lost,
+    else "wifi" for a socket:// URL (armlink.open_link logs in over TCP) and "usb" for a serial device
+    (the ESP32's USB cable): the same "://" test open_link and link_heartbeat go by."""
+    if S.port is None: return "sim"
+    if S.ser is None: return None
+    return "wifi" if "://" in S.port else "usb"
+
+def appy_arm_tick():
+    """The arm's link changing (lost, back, USB <-> WiFi) is news for Appy: an "arm" event, so it reads
+    /appy/state again (arm, arm_link, arm_up_s). The control loop's first look at it says nothing."""
+    now = arm_link()
+    if APPY.arm_was is not appy_link.UNSEEN and now != APPY.arm_was: APPY.push("arm", link=now)
+    APPY.arm_was = now
+
 def appy_state():
     # His own moves (life) are neither busy nor moving for Appy: anything Appy asks cuts them short at
     # once, so there is nothing to wait for. own_move says one is running.
@@ -2774,6 +2792,7 @@ def appy_state():
     busy = bool((S.pick_task and not S.pick_task.done()) or (S.voice_task and not S.voice_task.done() and not own))
     try: pose = life_pose()
     except Exception: pose = "unknown"
+    link = arm_link()
     return {"live": S.live, "awake": not (S.limp & 0x0F) and not link_down(), "limp": (S.limp & 0x0F) == 0x0F,
             "arm": "sim" if S.port is None else "up" if S.ser else "lost",
             "page_open": bool(S.clients), "busy": busy, "follow": S.follow,
@@ -2782,6 +2801,8 @@ def appy_state():
             "held": (S.held["name"] or "something") if S.held else None,
             "voice_mode": HEAR.s["mode"] if HEAR is not None else "unavailable",
             "appy_mode": APPY.mode, "seq": APPY.seq, "boot": APPY.boot,
+            "uptime_s": int(time.monotonic() - STARTED), "arm_link": link,
+            "arm_up_s": int(time.monotonic() - S.up_at) if link in ("usb", "wifi") and S.up_at is not None else None,
             "talk_intents": list(APPY_TALK_INTENTS),
             "debug": S.debug_timing}   # the page's debug "No limits" (Appy can't set it)     # Appy's words he takes as talk, never as orders
 
@@ -3033,7 +3054,8 @@ def main():
             print(f"WARNING: can't reach the arm at {port} ({e}) - retrying in the background (the arm shows as lost until it answers)")
         else:
             if S.ser is None: print(f"WARNING: {port} opened but the ESP32 didn't answer GET within {HANDSHAKE_S:.0f} s - retrying in the background (the arm shows as lost until it answers)")
-        if S.ser is not None: S.cur = pose; S.tgt = list(pose); print("Arm reports pose:", pose); push_limits()
+        if S.ser is not None:
+            S.up_at = time.monotonic(); S.cur = pose; S.tgt = list(pose); print("Arm reports pose:", pose); push_limits()
     if not a.no_camera:
         try:
             from vision import Vision, find_camera

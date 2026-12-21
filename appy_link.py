@@ -52,6 +52,9 @@ def ear_decision(match, mode, routing):
     return "forward"
 
 
+UNSEEN = object()   # Link.arm_was before the control loop's first look: that first look is no news
+
+
 class Link:
     def __init__(self, clock=time.time):
         self.clock = clock
@@ -65,6 +68,7 @@ class Link:
         self.recent = {}                    # (cmd, arg) -> (source, t): the last time each command was said
         self.lock = threading.Lock()        # log() is called from the camera and hearing threads too
         self.live_was = False               # Live as last seen by the control loop (server.appy_live_tick); boots off
+        self.arm_was = UNSEEN               # the arm's link as last seen by the control loop (server.appy_arm_tick)
         self.talk_from = None               # Appy started talking (POST /appy/talking), or None
         self.talk_end = float("-inf")       # ... and when he stopped
         self._presence = (None, None)       # (Appy's last POST /appy/presence body, when it came)
