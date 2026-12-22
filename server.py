@@ -334,7 +334,7 @@ class S:
     voice_task = None     # a spoken relax folding the arm to rest, or a gesture (gestures.py)
     limp = 0x3F           # channels with PWM cut, as the firmware has them: it boots limp, R sets it, a move wakes one
     gesture = None        # the running gesture's token: the control loop steps linearly at gesture_speed meanwhile
-    path = False          # run_path() between waypoints: the joints step linearly too, not easing into each one
+    path = False          # run_path() between waypoints: the joints step linearly too, not braking into each one
     gesture_home = None   # the pose it started from and returns to
     gesture_speed = 120.0
     life_move = False     # the running gesture was his own idea (life.py), not a command
@@ -1271,8 +1271,26 @@ def r1(v):
     if isinstance(v, dict): return {k: r1(x) for k, x in v.items()}
     return v
 
+RAMP_DPS2 = 240.0      # how gently a joint gets up to speed and brakes, deg/s per second
+
+def ramp(dist, vel, spd, dt):
+    """The joints' next speeds (deg/s, signed) for a move that starts gently, cruises at spd and brakes
+    to a stop right on the target. dist is what each joint has left, vel its speed now. The joint with
+    the furthest to go sets the pace and the others keep their proportion, so all arrive together.
+    A joint never coasts away from its target: told to stop or turn back, it starts again from 0."""
+    far = max((abs(d) for d in dist), default=0.0)
+    if far <= 0 or dt <= 0: return [0.0] * len(dist)
+    a = RAMP_DPS2 * dt
+    top = min(spd, (math.sqrt(a * a + 8 * RAMP_DPS2 * far) - a) / 2)    # the fastest it can still brake from
+    out = []
+    for d, v in zip(dist, vel):
+        share = abs(d) / far
+        now = abs(v) if v * d > 0 else 0.0
+        out.append(math.copysign(min(top * share, now + a * share, abs(d) / dt), d))
+    return out
+
 async def control_loop():
-    last = time.time(); last_sent = None; tick = 0
+    last = time.time(); last_sent = None; tick = 0; vel = [0.0] * 6
     while True:
         await asyncio.sleep(0.02)
         now = time.time(); dt = now - last; last = now
@@ -1296,28 +1314,32 @@ async def control_loop():
             max_dist = max(abs(S.tgt[i] - S.cur[i]) for i in range(6))
             if max_dist > 0.1:
               spd = S.gesture_speed if S.gesture else min(S.speed, S.slow) if S.slow else S.speed
-              for i in range(6):
-                dist = S.tgt[i] - S.cur[i]
+              dists = [S.tgt[i] - S.cur[i] for i in range(6)]
+              ramped = ramp(dists, vel, spd, dt)
+              for i, dist in enumerate(dists):
                 joint_speed_limit = (spd * dt) * (abs(dist) / max_dist)
 
-                # Gripper (5) gets no decay smoothing - strictly bound by speed slider. Nor does a
+                # Gripper (5) gets no ramp - strictly bound by speed slider. Nor does a
                 # gesture: linear at its own speed, so its keyframes land on time. Nor a straight-line
                 # path between waypoints: eased into each one, it slowed and lurched every 10 mm.
                 if i == 5 or S.gesture or S.path:
                     step = clamp(dist, -joint_speed_limit, joint_speed_limit)
                 else:
-                    step = clamp(dist * 6.0 * dt, -joint_speed_limit, joint_speed_limit)
+                    step = ramped[i] * dt
+                vel[i] = step / dt if dt > 0 else 0.0      # so a ramp that follows a path carries on at its speed
 
                 if abs(dist) < 0.1:
                     S.cur[i] = S.tgt[i]
                 else:
                     S.cur[i] += step
+            else: vel = [0.0] * 6
             if last_sent != S.cur:
                 if last_sent is not None:   # the firmware wakes a limp channel as soon as it is moved
                     for i in range(6):
                         if abs(S.cur[i] - last_sent[i]) > 0.05: S.limp &= ~(1 << i)
                 serial_send(S.cur)
                 last_sent = list(S.cur)
+        else: vel = [0.0] * 6
         link_heartbeat()
         if V is not None:   # feed the camera overlay with where the arm thinks its tip is
             pts = fk(S.cur, S.cfg)[0]; tip = pts[-1]; V.tip_cur = tip; V.tip_tgt = fk(S.tgt, S.cfg)[0][-1]; V.arm_pts = pts

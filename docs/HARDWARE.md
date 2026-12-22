@@ -164,8 +164,9 @@ intelligence is in `server.py`, so it can be changed without reflashing.
   dead link gets straight back in). Not covered: the commands after login aren't encrypted, so
   someone already on your WiFi with the skill could tamper with a live session. USB needs no login
 - PCA9685 at 50 Hz, all six channels written in one I2C transaction
-- Exponential approach to target with a **180 °/s firmware-side cap**, a safety net
-  independent of whatever the server asks for
+- Rounds off the server's stream (0.09 s, `SMOOTH_S` in `src/motion.h`) with a **180 °/s
+  firmware-side cap**, a safety net independent of whatever the server asks for. The speeding up
+  and braking happen in the server; the firmware goes all the way to the target
 - Channel 5 (the gripper) snaps straight to target instead of ramping, because a
   continuous-rotation servo has no position to ramp to
 - **Boots fully limp** (`relaxed = 0x3F`): PWM is cut on every channel at power-on so the

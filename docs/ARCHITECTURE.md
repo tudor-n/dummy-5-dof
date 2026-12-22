@@ -50,6 +50,11 @@ somewhere else is how you crash a gripper into a table.
 `V.tip_cur` / `V.tip_tgt` / `V.jaw_deg` so the camera overlay can draw where the arm
 thinks its tool is.
 
+Moves speed up and brake at `RAMP_DPS2` (240 °/s²), in `ramp()`, and stop right on the target. STOP
+is still instant. Gestures and the straight lines of a pick step linearly instead, so they keep
+their timing. One PWM step is about 0.39° of base, 2.4 mm at 350 mm reach, so a move that creeps
+to its end shows as separate jerks: that is what the ramp avoids.
+
 **Joint convention.** `servo = zero + sign * joint_angle`, per joint, from `config.json`.
 Several joints have inverted bounds (`min > max`), which is legitimate - it means the
 servo counts backwards relative to the joint - so `clamp()` and `ik()` sort the pair
@@ -737,6 +742,10 @@ half round-trips IK → FK with a rolled, offset tool across the roll range.
 ```bash
 python test_geometry.py        # or: pytest test_geometry.py
 ```
+
+`test_motion.py` runs the server's ramp and the firmware's own `src/motion.h` (compiled with the
+PC's C compiler) one after the other and checks the servo pulses that come out: evenly spaced, no
+creeping at the end, right on the target. It also checks that STOP is instant.
 
 `test_finger.py` feeds synthetic hand landmarks to the pointing test (pointing, open palm, fist,
 V sign, bent index) and drives `FollowController` frame by frame through engage, hold, rewind,
