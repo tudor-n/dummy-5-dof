@@ -1605,12 +1605,18 @@ def test_find_camera_falls_back_on_the_name_when_ports_are_unmarked():
     assert V.find_camera(fake_sysfs(cams))[0] == 2
 
 
-def test_find_camera_uses_the_webcam_when_it_is_the_only_one():
-    assert V.find_camera(fake_sysfs(LAPTOP[:2]))[0] == 0
+def test_find_camera_never_takes_the_laptop_webcam():
+    # it isn't the arm's camera, and Appy needs it for the desk (2026-12-20: with the arm's camera
+    # unplugged, DUMMY served the laptop's picture and Appy took it for the workbench)
+    assert V.find_camera(fake_sysfs(LAPTOP[:2]))[0] is None
 
 
-def test_find_camera_defaults_to_zero_with_no_cameras():
-    assert V.find_camera("/nonexistent")[0] == 0
+def test_find_camera_never_takes_the_laptop_webcam_on_unmarked_ports():
+    assert V.find_camera(fake_sysfs([(0, "Integrated Camera", 0, "1-6", None)]))[0] is None
+
+
+def test_find_camera_finds_nothing_with_no_cameras():
+    assert V.find_camera("/nonexistent")[0] is None
 
 
 # ------------------------------------------------------------------------------- runner
