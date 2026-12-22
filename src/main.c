@@ -21,6 +21,7 @@
 #include "esp_timer.h"
 #include "esp_system.h"
 #include "net.h"
+#include "motion.h"
 #include "audio.h"
 
 static const char *TAG = "ARM";
@@ -32,11 +33,7 @@ static const char *TAG = "ARM";
 #define PCA_MODE1      0x00
 #define PCA_PRESCALE   0xFE
 #define LED0_ON_L      0x06
-#define SERVOMIN       150   // 0 deg   (same as your code)
-#define SERVOMAX       500   // 180 deg
 #define N              6
-#define MAX_DPS        180.0f   // firmware-side speed safety cap
-#define LOOP_US        20000    // 50 Hz
 
 // Power-on pose (matches your go_to_start_pose)
 static float cur[N] = {90.0, 16.0, 10.0, 72.0, 90.0, 100.0};
@@ -124,7 +121,7 @@ static void pca_push(void) {
     uint8_t buf[1 + 4 * N];
     buf[0] = LED0_ON_L;
     for (int i = 0; i < N; i++) {
-        uint16_t pulse = (uint16_t)(SERVOMIN + (cur[i] / 180.0f) * (SERVOMAX - SERVOMIN));
+        uint16_t pulse = motion_pulse(cur[i]);
         buf[1 + 4 * i] = 0;
         buf[2 + 4 * i] = 0;
         buf[3 + 4 * i] = pulse & 0xFF;
@@ -226,8 +223,8 @@ void app_main(void) {
         
         // Timer loop to push updates to the servos at 50Hz
         int64_t now = esp_timer_get_time();
-        if (now - last >= LOOP_US) {
-            float dt = (now - last) / 1e6f, maxstep = MAX_DPS * dt;
+        if (motion_due(now, last)) {
+            float dt = (now - last) / 1e6f;
             last = now;
             int dirty = 0;
             
@@ -241,15 +238,9 @@ void app_main(void) {
                 } 
                 // --- STANDARD LOGIC FOR ALL OTHER JOINTS ---
                 else {
-                    float d = tgt[i] - cur[i];
-                    if (fabsf(d) > 0.3f) { 
-                        float step = clampf(d * 0.15f, -maxstep, maxstep); 
-                        
-                        if (step > 0 && step < 0.15f) step = 0.15f;
-                        if (step < 0 && step > -0.15f) step = -0.15f;
-                        
-                        cur[i] += step; 
-                        dirty = 1; 
+                    if (cur[i] != tgt[i]) {
+                        cur[i] = motion_step(cur[i], tgt[i], dt);
+                        dirty = 1;
                     }
                 }
             }

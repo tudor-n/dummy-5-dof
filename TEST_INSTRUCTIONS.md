@@ -658,8 +658,25 @@ mode Awake (DUMMY's camera is not needed). Turn on **Chatty test** only if you w
 15. **What Appy reads.** `curl -s localhost:8080/appy/state` has `"talk_intents": ["appy_tease", "appy_praise",
     "appy_about"]`: the intents he takes as talk, never as orders.
 
----
+### 8i. Smooth turning (branch `fix/smooth-motion`)
 
+Offline: `.venv/bin/python test_motion.py`. On the arm, keep a hand near the servo supply's switch:
+
+1. Before flashing, with the new server: turn the base about 40° and back at speed 60, then a few
+   3° moves. Then close DUMMY, run `bash flash.sh` and repeat. The end of each move should be clean,
+   with no row of small jerks, and the start gentle.
+2. Repeat at speeds 20 and 180. At 180 the arm now starts and stops over about 0.75 s.
+3. Press STOP in the middle of a fast turn: it must stop as abruptly as before.
+4. Follow your finger, drag the base in the top view, do one pick, and say "no" (the head shake).
+   Gestures swing somewhat wider than before, because the firmware lags less.
+5. Check one or two click-to-point spots. Joints used to stop up to 0.3° short; now they arrive.
+
+If gestures shake the table, raise `SMOOTH_S` in `src/motion.h` (0.12 is softer) and flash again.
+If starts and stops still rock the arm, lower `RAMP_DPS2` in `server.py` (no flashing needed).
+If it trembles while holding still, this isn't the cause: look at the servo supply, the wiring and
+the base servo's gears.
+
+---
 
 ## Gotchas
 
