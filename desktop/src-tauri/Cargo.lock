@@ -837,7 +837,7 @@ dependencies = [
 
 [[package]]
 name = "dummy-desktop"
-version = "0.1.0"
+version = "1.8.10"
 dependencies = [
  "gtk",
  "libc",
