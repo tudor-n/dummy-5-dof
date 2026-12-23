@@ -1,6 +1,6 @@
 [package]
 name = "dummy-desktop"
-version = "0.1.0"
+version = "1.8.10"
 description = "DUMMY: the arm's desktop app (starts server.py and shows its UI in a window)"
 edition = "2021"
 
