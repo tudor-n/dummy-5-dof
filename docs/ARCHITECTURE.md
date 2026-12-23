@@ -400,7 +400,7 @@ facing it, so their left is the robot's right (−Y) and "toward me" is +X.
 | | roll left / right, straighten | the wrist 30° (at most 90), top of the tool to your left / right; or back to roll zero |
 | | open, close (let go, release, drop it; grip, squeeze) | a timed pulse, 1.0 s / 1.5 s (a bit 0.4, a lot 2.5), then the brake. A voice task, so STOP brakes it too; it doesn't end follow |
 | | rest pose, wake up | `park()`; Wake all then Start pose |
-| | undo, again | back to before the last spoken step (the last 10 are kept); the last step once more |
+| | undo, again | back to before the last spoken step (the last 10 are kept); the last step once more, within 15 s of it |
 | Pick | pick up the pen, bring me the pen, pick it up | finds it (sets the detect prompt, waits up to 8 s for 3 frames of it), then picks it, and with bring hands it over |
 | | bring it to me, put it down, put it back | hand-over, put down, put back (see Picking) |
 | Speed, follow, camera | slow down, faster, full speed, normal speed | the speed buttons, one step or straight to 180 / 60 |

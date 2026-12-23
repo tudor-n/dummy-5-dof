@@ -994,6 +994,9 @@ class Hearing:
         if awake and only is not None and u.source == "vad" and not r.get("wake") and r["kind"] in ("command", "unknown") \
                 and r.get("cmd") not in only:
             r = {"kind": "nowake"}
+        if r["kind"] == "nowake" and self.leaves({**ev, **r}):      # Appy's ear has the room, but it may have missed
+            m = self.matcher.match(text, need_wake=False)           # a stop: one he hears acts here, name or not
+            if m.get("cmd") == "stop": r = m
         ev.update(r)
         if r.get("cmd"): ev["say"] = said(r)
         if self.leaves(ev): self.on_event(ev); return       # shown, but no beep, and the no-name window stays as it is

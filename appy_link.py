@@ -46,7 +46,7 @@ def ear_decision(match, mode, routing, ear=False):
     A stop always acts here, at once. With no Appy routing, everything acts as before. In banter,
     Appy routes everything said; in focus, DUMMY answers to his name and forwards the rest (it may
     be for Appy or fifi). ear: Appy's own mic array works and brings DUMMY what is his, so this ear is
-    left with the stop; push to talk on DUMMY's page isn't the room's ear and works as without it."""
+    left with the stop (hearing.py makes one without his name a stop too); push to talk on DUMMY's page isn't the room's ear and works as without it."""
     kind = match.get("kind")
     if match.get("cmd") == "stop" or not routing or kind in ("empty", "noise", "train") or not match.get("text"):
         return "act"
@@ -82,9 +82,9 @@ class Link:
 
     # ---------- is Appy there ----------
     def seen(self, mode, now=None, ear=False):
-        self.last_seen = self.clock() if now is None else now
         if mode in MODES: self.mode = mode
         self.ear = bool(ear)
+        self.last_seen = self.clock() if now is None else now      # last: once he counts as there, the rest is his
 
     def alive(self, now=None):
         now = self.clock() if now is None else now

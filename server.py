@@ -349,6 +349,7 @@ class S:
     slow = 0.0            # deg/s cap while park() comes down onto the desk (0 = the speed slider alone)
     voice_undo = collections.deque(maxlen=10)   # the poses before the last spoken steps, for "undo"
     voice_again = None    # (command, amount) of the last spoken step, for "again"
+    voice_again_at = 0.0  # when it was done (time.monotonic)
     voice_ask = None      # {what, until, fut}: a spoken pick waiting for "yes"
     held = None           # {x, y, name}: what a pick is holding, and the spot it came from
 
@@ -1728,6 +1729,7 @@ GRIP_S = {"open": (0.4, 1.0, 2.5), "close": (0.4, 1.5, 2.5)}   # seconds of driv
 SPEEDS = (20.0, 60.0, 120.0, 180.0)          # the speed buttons
 STEPS = frozenset(TOWARD) | {"turn_left", "turn_right", "tilt_up", "tilt_down", "roll_left", "roll_right", "open", "close"}
 AFTER_STEP = STEPS | {"again", "undo", "stop", "slower", "faster"}   # all the no-name window after a step takes
+AGAIN_S = 15.0                               # how long after a step "again" repeats it, and a line without his name counts
 ASK_S = 8.0                                  # how long a spoken pick waits over the object for "yes"
 
 def voice_amount(steps, arg, numbers=True):
@@ -1863,8 +1865,12 @@ async def v_undo(cmd, say, arg, ev):
     S.tgt[:5] = S.voice_undo.pop(); S.tool = tool_from_tgt()
     return "back to where it was", True
 
+def step_recent():
+    """Whether a spoken step (or an "again") was done within AGAIN_S."""
+    return bool(S.voice_again) and time.monotonic() - S.voice_again_at <= AGAIN_S
+
 async def v_again(cmd, say, arg, ev):
-    if not S.voice_again: return "nothing to repeat", False
+    if not step_recent(): return "nothing to repeat", False
     from hearing import SAY
     c, a = S.voice_again
     return await voice_act(c, SAY.get(c, c), a, ev)
@@ -2013,7 +2019,7 @@ async def voice_act(cmd, say, arg=None, ev=None):
         S.pick_task.cancel(); await asyncio.wait([S.pick_task], timeout=2.0)
     if "F" in flags: follow_off(f'you said "{say}"', "info")
     r = await fn(cmd, say, arg, ev)
-    if r[1] and "s" in flags: S.voice_again = (cmd, arg)
+    if r[1] and "s" in flags: S.voice_again, S.voice_again_at = (cmd, arg), time.monotonic()
     return r
 
 async def voice_relax(appy=False):
@@ -2885,7 +2891,8 @@ async def appy_watch(jid, ev, tasks, before_pick):
 async def appy_say(req):
     """POST {text, need_wake, intent, follow_up}: a phrase for DUMMY, as Tudor would say it ("pick up the pliers",
     "up 3 cm"). need_wake: Appy's mic heard it in focus mode, so it counts only if it names DUMMY.
-    follow_up: said without his name soon after a line to him, so only what his own no-name window takes counts.
+    follow_up: said without his name soon after a line to him, so only what his own no-name window takes counts,
+    and only within AGAIN_S of a step (a stop always).
     Answers at once; a command that takes a while ("pending") reports with a "done" event."""
     if not _appy_local(req): return _appy_json({"ok": False, "result": "Appy only, from this computer"}, 403)
     b = await _appy_body(req)
@@ -2904,6 +2911,8 @@ async def appy_say(req):
     base = {"kind": m["kind"], "cmd": m.get("cmd"), "id": None, "pending": False}
     if follow_up and m.get("cmd") not in AFTER_STEP:            # maybe talk that wasn't for him: he does nothing at all
         return _appy_json({**base, "ok": False, "result": "not without his name: only steps, again, undo, slower, faster and stop"})
+    if follow_up and m["cmd"] != "stop" and not step_recent():  # "Right." after a wave isn't "go right"
+        return _appy_json({**base, "ok": False, "result": "not without his name: no step just now to go on from"})
     if m["kind"] == "command" and m.get("cmd") != "stop" and (
             intent != "tudor_asked" and (intent != "appy_own" or m.get("cmd") not in APPY_OWN_CMDS)):
         # a dig or a compliment is talk, never an order ("he could pick up the pliers if he weren't
