@@ -786,11 +786,12 @@ class Hearing:
     Settings are a plain dict that save(dict) persists (voice.json)."""
     CLIPS = 20
 
-    def __init__(self, settings, log, on_event, save, arm_tone=None, leaves=None):
+    def __init__(self, settings, log, on_event, save, arm_tone=None, leaves=None, doubled=None):
         self.s = dict(DEFAULTS); self.s.update({k: v for k, v in (settings or {}).items() if k in DEFAULTS})
         self.log, self.on_event, self.save = log, on_event, save
         self.arm_tone = arm_tone        # server.arm_play: sounds go to the arm's speaker when it has one
         self.leaves = leaves or (lambda ev: False)      # server.voice_leaves: what Appy's ear takes, so no chime here
+        self.doubled = doubled or (lambda ev: False)    # server.voice_doubled: Appy's ear had this line, no chime either
         self.matcher = self._matcher(); self.sounds = None
         self.seg = Segmenter(thr=self.s["vad_threshold"], end_silence=self.s["end_silence"])
         self.q = queue.Queue(maxsize=4)
@@ -997,9 +998,10 @@ class Hearing:
         if r.get("cmd"): ev["say"] = said(r)
         if self.leaves(ev): self.on_event(ev); return       # shown, but no beep, and the no-name window stays as it is
         if r["kind"] == "wake" and u.source == "vad":
-            self.keep_awake(self.s["awake_window"]); self.sound("wake")
+            self.keep_awake(self.s["awake_window"])
+            if not self.doubled(ev): self.sound("wake")
         elif r["kind"] == "command": self.keep_awake(0)        # the server opens it again after a step
-        elif r["kind"] == "unknown" and (r.get("wake") or u.source == "ptt") and r["words"] <= 4:
+        elif r["kind"] == "unknown" and (r.get("wake") or u.source == "ptt") and r["words"] <= 4 and not self.doubled(ev):
             self.sound("huh" if self.s["personality"] else "no")    # a short miss after the name; a long sentence is just talk
         self.on_event(ev)
 

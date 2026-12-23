@@ -1652,7 +1652,7 @@ def voice_boot():
         from hearing import Hearing
         try: s = json.loads(VOICE_PATH.read_text())
         except (OSError, ValueError): s = {}
-        HEAR = Hearing(s, log, voice_from_thread, voice_save, arm_tone=arm_play, leaves=voice_leaves); HEAR.apply()
+        HEAR = Hearing(s, log, voice_from_thread, voice_save, arm_tone=arm_play, leaves=voice_leaves, doubled=voice_doubled); HEAR.apply()
         if HEAR.s["mode"] != "off": log(f"Voice: {voice_mode_text()} (as it was left)")
     except Exception as e:
         HEAR = None; print("Voice disabled:", e)
@@ -1666,6 +1666,10 @@ def voice_from_thread(ev):
 def voice_leaves(ev):
     """Whether what his own ear heard is left to Appy's (Hearing asks before it chimes, voice_event before it acts)."""
     return appy_link.ear_decision(ev, APPY.mode, APPY.routing(), APPY.ear) == "ignore"
+
+def voice_doubled(ev):
+    """Whether Appy's ear just made him do something: his name, or a phrase he doesn't know, is then that same line."""
+    return APPY.alive() and APPY.other_did("dummy")
 
 def voice_status():
     vs = HEAR.status(); vs["gesture"] = {"on": bool(S.gesture), "last": S.gesture_last}
@@ -2038,9 +2042,12 @@ def name_busy():
 
 async def name_reaction(ev):
     """A bare "Dummy" gets a nod; a short phrase after it that isn't a command, a puzzled head tilt.
-    From his own ear (Hearing already chimed) or Appy's; heard by both, he does it once."""
-    g = "nod" if ev["kind"] == "wake" else "huh"; appy = ev.get("source") == "appy"
-    if APPY.alive() and APPY.duplicate(g, None, "appy" if appy else "dummy"): return "already done: both ears heard it", not appy
+    From his own ear (Hearing already chimed) or Appy's; nothing if the other ear just made him act or react:
+    that was this line, maybe written differently."""
+    g = "nod" if ev["kind"] == "wake" else "huh"; ear = "appy" if ev.get("source") == "appy" else "dummy"
+    if APPY.alive():
+        if APPY.other_did(ear, take=True): return "already done: both ears heard it", ear == "dummy"
+        APPY.duplicate(g, None, ear)        # (never one here: this notes it for the other ear)
     why = name_busy()
     if why: return f"didn't {gestures.VERB[g]}: {why}", False
     if HEAR.s["dry_run"]: return f"dry run: would {gestures.VERB[g]}", True
@@ -2064,6 +2071,7 @@ async def voice_event(ev):
         ev["result"], ev["ok"] = "passed to Appy", True
         log(f'Voice: "{ev.get("text", "")}" -> passed to Appy')
         VOICEQ.append(ev); await broadcast({"type": "voice_heard", "ev": ev}); return
+    if ev.get("cmd") == "stop": APPY.note("stopped", "dummy")
     if ev.get("kind") == "command" and ev.get("cmd") != "stop" and APPY.alive() \
             and APPY.duplicate(ev["cmd"], ev.get("arg"), "dummy"):
         ev["result"], ev["ok"] = "already done: Appy's mic heard it too", True
@@ -3008,7 +3016,7 @@ async def appy_stop(req):
     if not _appy_local(req): return _appy_json({"ok": False, "result": "Appy only, from this computer"}, 403)
     voice_cancel(); await handle(VOICE, {"type": "stop"})
     if HEAR is not None: HEAR.sound("ok")
-    APPY.push("stopped", by="appy")
+    APPY.push("stopped", by="appy"); APPY.note("stopped", "appy")
     return _appy_json({"ok": True, "result": "stopped"})
 
 async def appy_talking(req):

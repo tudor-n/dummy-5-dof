@@ -119,7 +119,9 @@ Appy counts as there for 8 s after its last poll.
 - **Appy gone:** everything acts as it always has.
 
 Both mics can hear one "Dummy, up". The same command from the other ear within 3 s is dropped, so
-the arm moves once (`appy_link.Link.duplicate`). So is a second nod for one "Dummy".
+the arm moves once (`appy_link.Link.duplicate`). The two may write
+one line differently ("Dummy, open" / "Dummy"), so his bare name or a phrase he doesn't know gets no
+reaction within 3 s of anything the other ear made him do. A reaction never holds back a command.
 
 ## Files
 

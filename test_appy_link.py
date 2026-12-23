@@ -960,6 +960,90 @@ def test_his_bare_name_heard_by_both_ears_nods_once():
     _run(go, live=True, limp=0)
 
 
+def _own(text):
+    """The line as his own ear heard it, through the real matcher."""
+    m = sv.HEAR.matcher.match(text)
+    return sv.voice_event({"text": text, "gen": sv.HEAR.gen, "source": "vad", **m, **({"say": m["cmd"]} if m.get("cmd") else {})})
+
+
+def _both(scenario):
+    """Focus, Appy there without his mic array: both ears hear each line."""
+    async def go(c):
+        async def fresh():
+            sv.voice_cancel(); await asyncio.sleep(0.05)
+            sv.APPY = A.Link(); sv.APPY.seen("focus")
+            S.cur, S.tgt, S.voice_task, S.gesture = list(START), list(START), None, None; sv.HEAR.sounds.clear()
+        await scenario(c, fresh, lambda text: _post(c, "/appy/say", {"text": text, "need_wake": True}))
+    _run(go, live=True, limp=0)
+
+
+def test_a_line_his_own_ear_acted_on_gets_no_reaction_when_appy_hears_it_differently():
+    async def go(c, fresh, appy):
+        for own, other in (("Dummy, open", "Dummy"), ("Dummy, open", "Dummy, blah"), ("Dummy, up", "Dummy, blah"),
+                           ("Dummy", "Dummy, blah"), ("Dummy, blah", "Dummy"), ("Dummy, stop", "Dummy")):
+            await fresh(); await _own(own)
+            if S.voice_task: await asyncio.wait([S.voice_task], timeout=2.5)      # "busy" isn't what holds him
+            task, tgt = S.voice_task, list(S.tgt); sv.HEAR.sounds.clear()
+            r = await appy(other)
+            assert r["ok"] is False and r["result"] == "already done: both ears heard it", (own, other, r)
+            assert S.voice_task is task and S.tgt == tgt and sv.HEAR.sounds == [], (own, other)
+    _both(go)
+
+
+def test_a_line_appy_acted_on_gets_no_reaction_from_his_own_ear():
+    async def go(c, fresh, appy):
+        for first in ("Dummy, open", "Dummy, up", "Dummy, stop", None):
+            for own in ("Dummy", "Dummy, blah"):
+                await fresh()
+                if first: await appy(first)
+                else: await _post(c, "/appy/stop")                      # how Appy sends a stop with no name
+                if S.voice_task: await asyncio.wait([S.voice_task], timeout=4)
+                task, tgt = S.voice_task, list(S.tgt); sv.HEAR.sounds.clear()
+                assert sv.voice_doubled(_ear(kind="wake", text=own))    # so Hearing doesn't chime either
+                await _own(own)
+                assert sv.VOICEQ[-1]["result"] == "already done: both ears heard it", (first, own, sv.VOICEQ[-1])
+                assert S.voice_task is task and S.tgt == tgt and sv.HEAR.sounds == [], (first, own)
+    _both(go)
+
+
+def test_a_reaction_never_swallows_the_order_from_the_other_ear():
+    async def go(c, fresh, appy):
+        for reaction in ("Dummy, blah", "Dummy"):
+            await fresh(); r = await appy(reaction); assert r["ok"], r
+            await _own("Dummy, up"); assert sv.VOICEQ[-1]["ok"] and S.tgt[:5] != START[:5], sv.VOICEQ[-1]
+            await fresh(); await _own(reaction); assert S.voice_task is not None
+            r = await appy("Dummy, up"); assert r["ok"] and r["cmd"] == "up", r
+        await fresh(); await _own("Dummy, stop"); S.tgt[0] += 10
+        r = await appy("Dummy, stop"); assert r["ok"] and S.tgt[:5] == S.cur[:5], r      # nor is a stop ever dropped
+        await fresh(); await _own("Dummy, open"); await appy("Dummy")   # "Dummy ... open", cut in two by Appy's ear
+        r = await appy("Dummy, open"); assert "both ears" in r["result"], r              # still the one "open"
+    _both(go)
+
+
+def test_a_later_line_or_a_second_one_from_the_same_ear_is_its_own():
+    async def go(c, fresh, appy):
+        await fresh(); await _own("Dummy, open")
+        real = sv.APPY.clock; sv.APPY.clock = lambda: real() + A.DEDUPE_S + 0.2; sv.APPY.seen("focus")
+        S.voice_task = None; S.tgt[:5] = S.cur[:5]
+        r = await appy("Dummy"); assert r["ok"] is True and "nod" in r["result"], r
+        await fresh(); r = await appy("Dummy, turn left"); assert r["ok"], r
+        await _done_event(c, r["id"]); sv.APPY.seen("focus")
+        r = await appy("Dummy"); assert r["ok"] is True, r              # Appy's ear twice: said twice
+    _both(go)
+
+
+def test_hearing_doesnt_chime_on_a_line_the_other_ear_did():
+    import numpy as np, hearing as H
+    beeps, twice = [], [True]
+    h = H.Hearing({"mode": "wake"}, lambda *a: None, lambda ev: None, lambda s: None, doubled=lambda ev: twice[0])
+    h.ok = False; h.sound = lambda n, *a: beeps.append(n)
+    def say(text):
+        h._asr = lambda audio, hot: (text, 0.01, 0.0)
+        h._handle(H.Utterance(np.zeros(H.SR, np.float32), 1.0, "vad", -20.0, time.time(), h.gen))
+    say("Dummy, blah"); say("Dummy"); assert beeps == [] and h.awake_until > time.time()   # his name still opens the window
+    twice[0] = False; h.keep_awake(0); say("Dummy, blah"); say("Dummy"); assert beeps == ["huh", "wake"], beeps
+
+
 def test_only_this_computer():
     assert sv._appy_local(type("R", (), {"remote": "127.0.0.1"})())
     assert not sv._appy_local(type("R", (), {"remote": "192.168.0.40"})())

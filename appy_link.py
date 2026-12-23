@@ -27,6 +27,7 @@ DEDUPE_S = 3.0          # the same command from the other ear within this long i
 ECHO_S = 3.0            # after Appy stops talking, DUMMY's ear may still be transcribing his voice
 TALK_MAX_S = 60.0       # a "talking" Appy never ended (it crashed mid-sentence) stops counting after this
 MODES = ("banter", "focus")
+REACTIONS = ("nod", "huh")  # what a bare name, or a phrase he doesn't know, gets (no command ids)
 # Where Tudor is, in Appy's own place names (Appy: presence/places.py)
 PLACES = ("desk", "workbench", "doorway", "corner", "out", "unknown")
 PRESENCE_STALE_S = 120.0  # Appy resends every 60 s; older than this, his place is unknown
@@ -182,3 +183,19 @@ class Link:
                 return True
             self.recent[key] = (source, now)
             return False
+
+    def note(self, what, source, now=None):
+        """This ear made him do something duplicate() doesn't see (a stop, which is never dropped)."""
+        now = self.clock() if now is None else now
+        with self.lock: self.recent[(what, source)] = (source, now)
+
+    def other_did(self, source, take=False, now=None):
+        """Whether the other ear made him act or react within DEDUPE_S: the two may write one line differently
+        ("Dummy, open" / "Dummy"), so what it was doesn't matter. take: this line is that one, so a reaction is
+        forgotten (the next name is a new one); a command stays, for duplicate() to drop if it still comes."""
+        now = self.clock() if now is None else now
+        with self.lock:
+            keys = [k for k, (s, t) in self.recent.items() if s != source and now - t <= DEDUPE_S]
+            if take:
+                for k in [k for k in keys if k[0] in REACTIONS][:1]: del self.recent[k]
+            return bool(keys)
