@@ -74,6 +74,30 @@ def test_ear_decision_table():
     assert A.ear_decision(chat, "focus", True) == "forward"            # not for him: maybe for Appy or fifi
 
 
+def test_ear_decision_with_appys_ear():
+    """Appy's ReSpeaker works: DUMMY's own ear is left with the stop, in both modes."""
+    stop = {"kind": "command", "cmd": "stop", "text": "dummy stop", "wake": True}
+    up = {"kind": "command", "cmd": "up", "text": "dummy up", "wake": True}
+    chat = {"kind": "nowake", "text": "appy what's the weather"}
+    bare = {"kind": "wake", "text": "dummy", "wake": True}
+    empty = {"kind": "empty", "text": ""}
+    for mode in ("banter", "focus"):
+        assert A.ear_decision(stop, mode, True, ear=True) == "act"
+        assert A.ear_decision(empty, mode, True, ear=True) == "act"
+        assert A.ear_decision({"kind": "train", "text": "dummy up"}, mode, True, ear=True) == "act"   # calibration
+        for m in (up, chat, bare): assert A.ear_decision(m, mode, True, ear=True) == "ignore"
+        assert A.ear_decision(up, mode, False, ear=True) == "act"      # Appy gone: his own ear again
+    assert A.ear_decision({**up, "source": "ptt"}, "focus", True, ear=True) == "act"      # push to talk: as today
+    assert A.ear_decision({**up, "source": "ptt"}, "banter", True, ear=True) == "forward"
+
+
+def test_ear_counts_only_while_the_poll_says_so():
+    c = Clock(); L = A.Link(c)
+    assert L.ear is False
+    L.seen("focus", ear=True); assert L.ear is True
+    L.seen("focus"); assert L.ear is False                             # an older Appy, or the ReSpeaker unplugged
+
+
 def test_job_outcome_last_log_line():
     L = A.Link(Clock())
     j = L.new_job("pick")
@@ -708,6 +732,198 @@ def test_an_unknown_intent_is_talk_never_an_order():
         r = await _post(c, "/appy/say", {"text": "Dummy could pick up the pliers", "intent": "appy_abuot"})
         assert r["cmd"] == "pick" and not r["ok"] and "not an order" in r["result"], r
         assert S.tgt == START and S.voice_task is None and S.pick_task is None
+    _run(go, live=True, limp=0)
+
+
+def _ear(cmd=None, text=None, kind="command", source="vad", **kw):
+    """What DUMMY's own Hearing hands to voice_event."""
+    ev = {"kind": kind, "text": text or f"Dummy, {cmd}", "wake": True, "gen": sv.HEAR.gen, "source": source, **kw}
+    if cmd: ev.update(cmd=cmd, say=cmd)
+    return ev
+
+
+def test_the_poll_says_whether_appys_ear_works():
+    async def go(c):
+        assert (await _get(c, "/appy/state"))["follow_up"] is True
+        await _get(c, "/appy/events?since=0&mode=focus&wait=0&ear=1"); assert sv.APPY.ear is True
+        await _get(c, "/appy/events?since=0&mode=focus&wait=0"); assert sv.APPY.ear is False
+        await _get(c, "/appy/events?since=0&mode=focus&wait=0&ear=1")
+        await _get(c, "/appy/events?since=0&mode=focus&wait=0&ear=0"); assert sv.APPY.ear is False
+        old = asyncio.create_task(_get(c, f"/appy/events?since={sv.APPY.seq}&mode=focus&wait=0.5&ear=1"))
+        await asyncio.sleep(0.1)
+        await _get(c, "/appy/events?since=0&mode=focus&wait=0")         # unplugged while an older poll still waits
+        await old; assert sv.APPY.ear is False                          # its end doesn't bring the ear back
+    _run(go)
+
+
+def test_with_appys_ear_his_own_ear_only_stops():
+    async def go(c):
+        for mode in ("banter", "focus"):
+            sv.APPY.seen(mode, ear=True); sv.VOICEQ.clear(); seq = sv.APPY.seq
+            evs = [_ear("up"), _ear("praise", "Dummy, good boy"), _ear(kind="wake", text="Dummy"),
+                   _ear(kind="unknown", text="Dummy, blah blah", words=2), _ear(kind="nowake", text="nice weather", wake=False)]
+            for ev in evs:
+                await sv.voice_event(ev)
+                assert ev["result"] == "left to Appy's ear" and ev["ok"] is True, ev
+            assert list(sv.VOICEQ) == evs                               # still in the Heard list
+            await asyncio.sleep(0.05)
+            assert S.tgt == START and S.voice_task is None and sv.HEAR.sounds == [], sv.HEAR.sounds
+            assert not [e for e in sv.APPY.events_since(seq) if e["kind"] == "heard"]
+            S.tgt[0] += 10
+            await sv.voice_event(_ear("stop"))
+            assert S.tgt[:5] == S.cur[:5]; S.cur, S.tgt = list(START), list(START); sv.HEAR.sounds.clear()
+    _run(go, live=True, limp=0)
+
+
+def test_with_appys_ear_push_to_talk_still_acts_and_gone_appy_gives_his_ear_back():
+    async def go(c):
+        sv.APPY.seen("focus", ear=True)
+        ev = _ear("up", source="ptt"); await sv.voice_event(ev)
+        assert ev["ok"] and S.tgt != START, ev
+        S.cur, S.tgt = list(START), list(START)
+        sv.APPY.last_seen -= A.APPY_ALIVE_S + 1                         # Appy quit, his ear flag still set
+        ev = _ear("down"); await sv.voice_event(ev)
+        assert ev["ok"] and S.tgt != START, ev
+    _run(go, live=True, limp=0)
+
+
+def test_with_appys_ear_good_boy_feeds_his_mood_only_through_appy():
+    import life
+    async def go(c):
+        saved = (sv.LIFE, sv.life_save); fed = []
+        sv.LIFE = life.Life(); sv.life_save = lambda: None
+        sv.LIFE.mood.feed = lambda *a, **k: fed.append(a)
+        try:
+            for mode in ("banter", "focus"):
+                sv.APPY.seen(mode, ear=True); await sv.voice_event(_ear("praise", "Dummy, good boy"))
+            assert fed == []
+        finally: sv.LIFE, sv.life_save = saved
+    _run(go, live=True, limp=0)
+
+
+def test_hearing_is_silent_on_what_it_leaves_to_appy():
+    """Hearing chimes on the name, and on a short unknown phrase, before voice_event runs."""
+    import numpy as np, hearing as H
+    heard, beeps, leave = [], [], [True]
+    h = H.Hearing({"mode": "wake"}, lambda *a: None, heard.append, lambda s: None, leaves=lambda ev: leave[0])
+    h.ok = False; h.sound = lambda n, *a: beeps.append(n)
+    def say(text):
+        h._asr = lambda audio, hot: (text, 0.01, 0.0)
+        h._handle(H.Utterance(np.zeros(H.SR, np.float32), 1.0, "vad", -20.0, time.time(), h.gen))
+    say("Dummy"); say("Dummy, blah blah")
+    assert [e["kind"] for e in heard] == ["wake", "unknown"] and beeps == [] and h.awake_until == 0.0, (heard, beeps)
+    h.keep_awake(5.0, {"stop"}); until = h.awake_until; say("Dummy, up")
+    assert h.awake_until == until                                       # nor does it close an open window
+    leave[0] = False; say("Dummy"); say("Dummy, blah blah")
+    assert beeps == ["wake", "huh"], beeps
+
+
+def test_the_server_tells_hearing_what_to_leave():
+    async def go(c):
+        bare = _ear(kind="wake", text="Dummy")
+        sv.APPY.seen("focus"); assert not sv.voice_leaves(bare)
+        sv.APPY.seen("focus", ear=True); assert sv.voice_leaves(bare)
+        assert not sv.voice_leaves(_ear("stop")) and not sv.voice_leaves({**bare, "source": "ptt"})
+        sv.APPY.last_seen -= A.APPY_ALIVE_S + 1; assert not sv.voice_leaves(bare)
+    _run(go)
+
+
+def test_a_follow_up_takes_only_steps():
+    async def go(c):
+        say = lambda text: _post(c, "/appy/say", {"text": text, "need_wake": False, "follow_up": True})
+        for text in ("wave", "pick up the pen", "relax", "yes", "blah blah", "a bit more", "Dummy", ""):
+            r = await say(text)
+            assert r["ok"] is False and r["id"] is None and r["pending"] is False and r["result"], (text, r)
+            await asyncio.sleep(0.02)
+            assert S.tgt == START and S.voice_task is None and S.pick_task is None, text
+        assert sv.HEAR.sounds == [], sv.HEAR.sounds
+        r = await say("a bit more up")
+        assert r["ok"] and r["cmd"] == "up" and S.tgt != START, r
+        r = await say("stop"); assert r["ok"] and r["cmd"] == "stop", r
+    _run(go, live=True, limp=0)
+
+
+def test_a_follow_up_keeps_the_other_gates():
+    async def go(c):
+        r = await _post(c, "/appy/say", {"text": "up", "follow_up": True})
+        assert r["ok"] is False and "Live is off" in r["result"] and S.tgt == START, r
+    _run(go, limp=0)
+    async def dry(c):
+        r = await _post(c, "/appy/say", {"text": "up", "follow_up": True})
+        assert r["ok"] is False and "dry run" in r["result"] and S.tgt == START, r
+    _run(dry, live=True, limp=0, dry_run=True)
+
+
+def test_a_follow_up_leaves_a_waiting_pick_alone_unless_it_is_a_step():
+    """"wave" out of the blue is refused before voice_act, so it is no "no" to "shall I pick it up?"."""
+    async def go(c):
+        fut = asyncio.get_running_loop().create_future()
+        S.voice_ask = {"what": "pen", "until": time.time() + 8, "fut": fut}
+        await _post(c, "/appy/say", {"text": "wave", "follow_up": True}); assert not fut.done()
+        await _post(c, "/appy/say", {"text": "up", "follow_up": True}); assert fut.done() and fut.result() is False
+    _run(go, live=True, limp=0)
+
+
+def test_a_follow_up_and_his_own_ear_move_once():
+    async def go(c):
+        for own_first in (True, False):
+            sv.APPY = A.Link(); sv.APPY.seen("focus"); S.cur, S.tgt = list(START), list(START)
+            own = lambda: sv.voice_event(_ear("up", "up", wake=False))
+            appy = lambda: _post(c, "/appy/say", {"text": "up", "need_wake": False, "follow_up": True})
+            await (own() if own_first else appy()); once = list(S.tgt); assert once != START
+            r = await (appy() if own_first else own())
+            assert S.tgt == once and (not own_first or "both ears" in r["result"]), r
+    _run(go, live=True, limp=0)
+
+
+def test_without_follow_up_a_relay_takes_every_command():
+    async def go(c):
+        r = await _post(c, "/appy/say", {"text": "wave", "need_wake": False})
+        assert r["ok"] and r["cmd"] == "hello", r
+    _run(go, live=True, limp=0)
+
+
+def test_his_bare_name_from_appy_nods():
+    async def go(c):
+        r = await _post(c, "/appy/say", {"text": "Dummy", "need_wake": True, "intent": "tudor_asked"})
+        assert r["ok"] is True and r["kind"] == "wake" and "nod" in r["result"], r
+        assert S.voice_task is not None and not S.voice_task.done()
+        r = await _post(c, "/appy/say", {"text": "Dummy", "need_wake": True})
+        assert r["ok"] is False and "busy" in r["result"], r            # never over a running gesture
+    _run(go, live=True, limp=0)
+    async def huh(c):
+        for text in ("Dummy, that's a really funny name for a robot", "nice weather"):
+            r = await _post(c, "/appy/say", {"text": text, "need_wake": True}); assert not r["ok"] and S.voice_task is None, r
+        r = await _post(c, "/appy/say", {"text": "Dummy, blah blah", "need_wake": True, "intent": "appy_about"})
+        assert not r["ok"] and S.voice_task is None, r                  # Appy's own words: no answer from here
+        r = await _post(c, "/appy/say", {"text": "Dummy, blah blah", "need_wake": True})
+        assert r["ok"] is True and r["kind"] == "unknown" and S.voice_task is not None, r
+    _run(huh, live=True, limp=0)
+
+
+def test_his_bare_name_from_appy_goes_through_the_gates():
+    async def refused(c):
+        r = await _post(c, "/appy/say", {"text": "Dummy", "need_wake": True})
+        assert r["ok"] is False and r["result"] and S.voice_task is None and S.tgt == START, r
+    _run(refused, limp=0)                                               # Live off
+    _run(refused, live=True, limp=0, page=False)
+    _run(refused, live=True, limp=0, personality=False)
+    _run(refused, live=True, limp=0, dry_run=True)
+    async def relay(c):
+        r = await _post(c, "/appy/say", {"text": "Dummy"})              # no need_wake: as before
+        assert r["ok"] is False and r["result"] == "only his name" and S.voice_task is None, r
+    _run(relay, live=True, limp=0)
+
+
+def test_his_bare_name_heard_by_both_ears_nods_once():
+    async def go(c):
+        for own_first in (True, False):
+            sv.APPY = A.Link(); sv.APPY.seen("focus"); S.voice_task = None
+            own = lambda: sv.voice_event(_ear(kind="wake", text="Dummy"))
+            appy = lambda: _post(c, "/appy/say", {"text": "Dummy", "need_wake": True})
+            await (own() if own_first else appy()); first = S.voice_task; assert first is not None
+            await asyncio.wait([first], timeout=2.5); assert first.done()
+            await (appy() if own_first else own()); assert S.voice_task is first
     _run(go, live=True, limp=0)
 
 

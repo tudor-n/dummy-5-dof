@@ -4,7 +4,8 @@ offline (test_appy_link.py).
 
 What it keeps:
 - whether Appy is there: Appy long-polls /appy/events, and each poll says which mode it is in
-  ("banter": Appy routes everything said in the lab; "focus": each one answers to its own name);
+  ("banter": Appy routes everything said in the lab; "focus": each one answers to its own name)
+  and whether Appy's own mic array is working (ear: DUMMY's ear then leaves everything but a stop to it);
 - the event feed Appy reads (a job finished, Live changed, something the ear heard for Appy);
 - Appy's jobs (a spoken command Appy sent that finishes later, like a pick), with the last line
   the log gave about it, which becomes its outcome;
@@ -38,15 +39,17 @@ JOB_LINE = re.compile(r"^(PICK|Pick|pick |Hand-over|hand-over|Here you go|Put |P
 OUTCOME_LEVELS = ("ok", "warn", "err")
 
 
-def ear_decision(match, mode, routing):
+def ear_decision(match, mode, routing, ear=False):
     """What DUMMY's own ear does with what it heard (match: hearing's event, with kind, cmd, wake).
-    "act": as it always has; "forward": hand the words to Appy, don't act.
+    "act": as it always has; "forward": hand the words to Appy, don't act; "ignore": neither.
     A stop always acts here, at once. With no Appy routing, everything acts as before. In banter,
     Appy routes everything said; in focus, DUMMY answers to his name and forwards the rest (it may
-    be for Appy or fifi)."""
+    be for Appy or fifi). ear: Appy's own mic array works and brings DUMMY what is his, so this ear is
+    left with the stop; push to talk on DUMMY's page isn't the room's ear and works as without it."""
     kind = match.get("kind")
     if match.get("cmd") == "stop" or not routing or kind in ("empty", "noise", "train") or not match.get("text"):
         return "act"
+    if ear and match.get("source") != "ptt": return "ignore"
     if mode == "focus":
         return "forward" if kind == "nowake" else "act"
     return "forward"
@@ -60,6 +63,7 @@ class Link:
         self.clock = clock
         self.last_seen = None
         self.mode = "banter"
+        self.ear = False                    # Appy's mic array works, as of its last poll (counts only while routing)
         self.seq = 0
         self.boot = uuid.uuid4().hex[:12]   # new per process: seq starts over on a restart, this says so
         self.feed = collections.deque(maxlen=300)
@@ -76,9 +80,10 @@ class Link:
         self.stop_why = ""
 
     # ---------- is Appy there ----------
-    def seen(self, mode, now=None):
+    def seen(self, mode, now=None, ear=False):
         self.last_seen = self.clock() if now is None else now
         if mode in MODES: self.mode = mode
+        self.ear = bool(ear)
 
     def alive(self, now=None):
         now = self.clock() if now is None else now
