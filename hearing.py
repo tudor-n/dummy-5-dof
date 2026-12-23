@@ -164,6 +164,10 @@ ONES = {w: i for i, w in enumerate("zero one two three four five six seven eight
 TENS = {w: 10 * (i + 2) for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split())}
 NEGATIONS = frozenset(("not", "never"))
 FILLER = frozenset("please now uh um er hey ok okay so the to go and a an your you can could would just".split())
+# A short line of only these (and FILLER, and his name), with a stop word in it, is a stop: "no, stop!", "stop the arm"
+STOP_WORDS = frozenset("stop halt freeze stay holdit".split())
+STOP_FILLER = FILLER | frozenset("no nope oh wait whoa woah hold hang on it that moving right arm robot".split())
+STOP_MAX_WORDS = 10
 MODELS = ("small.en", "medium.en", "large-v3-turbo")
 
 WAKE_WITHIN = 3      # the wake word must be one of the first words: "hey dummy", "ok so dummy"
@@ -336,6 +340,19 @@ class Matcher:
         """(command or None, best score, margin over the runner-up command)."""
         return self.parse(words)[:3]
 
+    def _stop(self, words):
+        """None unless the words are only a stop (STOP_WORDS), else whether his name is among them. A phrase
+        he knows as something else (one he was taught) stays that."""
+        rest, named, i = [], False, 0
+        while i < len(words):
+            w = next((w for w in self.wakes if words[i:i + len(w)] == w), None)
+            if w: named = True; i += len(w)
+            else: rest.append(words[i]); i += 1
+        if self.exact.get(" ".join(rest), "stop") != "stop": return None
+        rest = " ".join(rest).replace("hold it", "holdit").split()
+        if len(rest) > STOP_MAX_WORDS or not any(w in STOP_WORDS for w in rest): return None
+        return named if all(w in STOP_WORDS or w in STOP_FILLER for w in rest) else None
+
     def match(self, text, need_wake=True):
         """What a transcript means. kind is one of:
         empty    nothing (or only noise) was heard
@@ -345,6 +362,9 @@ class Matcher:
         command  cmd says which"""
         words = normalize(text)
         if not words: return {"kind": "empty"}
+        named = self._stop(words)                   # first: his name may be anywhere in a stop ("Stop, Dummy!")
+        if named or (named is not None and not need_wake):
+            return {"kind": "command", "cmd": "stop", "score": 1.0, "margin": 1.0, "wake": named, "words": len(_core(words))}
         i = self.find_wake(words)
         if i is None and need_wake: return {"kind": "nowake"}
         rest = words[i:] if i is not None else words
@@ -968,6 +988,7 @@ class Hearing:
         finally: self.thinking = False
         if u.gen != self.gen: return                 # ...or one that came while it was being transcribed
         self.asr_ms = round(ms)
+        ev.update(began=round(u.t_end - len(u.audio) / SR, 2))             # when he began saying it (time.time)
         ev.update(text=text, ms=round(ms), latency=round((time.time() - u.t_end) * 1000), no_speech=round(nsp, 2))
         if nsp > NO_SPEECH: text = ""                                      # Whisper thinks it was noise
         tr = self.train                              # read once: Stop on the tab may clear it meanwhile
@@ -994,9 +1015,9 @@ class Hearing:
         if awake and only is not None and u.source == "vad" and not r.get("wake") and r["kind"] in ("command", "unknown") \
                 and r.get("cmd") not in only:
             r = {"kind": "nowake"}
-        if r["kind"] == "nowake" and self.leaves({**ev, **r}):      # Appy's ear has the room, but it may have missed
-            m = self.matcher.match(text, need_wake=False)           # a stop: one he hears acts here, name or not
-            if m.get("cmd") == "stop": r = m
+        if r["kind"] in ("nowake", "wake", "unknown") and self.leaves({**ev, **r}):
+            m = self.matcher.match(text, need_wake=False)   # Appy's ear has the room, but it may have missed a stop:
+            if m.get("cmd") == "stop": r = m                # one he hears acts here, name or not
         ev.update(r)
         if r.get("cmd"): ev["say"] = said(r)
         if self.leaves(ev): self.on_event(ev); return       # shown, but no beep, and the no-name window stays as it is

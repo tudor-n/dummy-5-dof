@@ -72,6 +72,29 @@ def test_push_to_talk_needs_no_wake_word():
         assert kind(text, need_wake=False) == cmd, f"{text!r} -> {kind(text, need_wake=False)}, wanted {cmd}"
 
 
+PANIC = ("Stop, stop!", "stop stop stop", "No, stop!", "Oh stop", "stop moving", "Stop the arm", "Stop it now, please",
+         "wait, wait, stop!", "No, hold it!", "Whoa, freeze!", "stop right now")
+
+
+def test_a_stop_however_he_says_it():
+    for text in PANIC + ("stop", "Freeze!"):
+        assert kind(text, need_wake=False) == "stop", text
+        assert kind(text) == "nowake", text                              # without his name only where one counts
+        for named in (f"Dummy, {text}", f"{text}, Dummy!"):
+            r = M.match(named); assert r["kind"] == "command" and r["cmd"] == "stop" and r["wake"] is True, (named, r)
+    for text in ("Dummy, stop stop!", "Stop Dummy", "no no no no stop dummy"): assert kind(text) == "stop", text
+    m = H.Matcher(wake_aliases=["dumb me"]); assert kind("stop, dumb me", m=m) == "stop"
+
+
+def test_what_is_no_stop_for_him():
+    for text in ("Stop the music", "don't stop", "Fifi, stop", "Appy, stop talking", "never stop", "bus stop", "wait", "no, no",
+                 "the arm", "stop looking at me", "stop " * 11):
+        for t in (text, f"Dummy, {text}"): assert kind(t, need_wake=False) != "stop", (t, M.match(t, need_wake=False))
+    assert kind("Dummy") == "wake" and kind("Dummy, stop looking") == "detect_off" and kind("Dummy, stop listening") == "listen_off"
+    m = H.Matcher(phrase_aliases={"rest": ["stop moving"]})              # a phrase he was taught stays what it is
+    assert kind("Dummy, stop moving", m=m) == "rest" and kind("Dummy, stop, stop moving", m=m) == "stop"
+
+
 def test_close_commands_are_not_confused():
     assert kind("Dummy, stop following") == "stop"
     assert kind("Dummy, follow") == "follow"

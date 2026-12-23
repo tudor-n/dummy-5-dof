@@ -196,14 +196,14 @@ class _Hear:
 def _run(scenario, page=True, live=False, limp=0x3F, **hear):
     keep = ("ser", "live", "speed", "clients", "follow", "cur", "tgt", "limp", "pick_task", "voice_task", "gesture",
             "gesture_home", "held", "voice_ask", "engaged", "port", "up_at", "lost_at",
-            "tool", "link_err", "voice_again", "voice_again_at")
+            "tool", "link_err", "voice_again", "voice_again_at", "voice_undo", "voice_undo_at")
     saved = {k: copy.copy(getattr(S, k)) for k in keep}; saved_g = (sv.HEAR, sv.V, sv.APPY)
 
     async def main():
         sv.HEAR = _Hear(**hear); sv.APPY = A.Link()
         S.ser, S.live, S.speed, S.follow, S.limp = _Ser(), live, 120.0, False, limp
         S.clients = {_Page()} if page else set()
-        S.voice_again = None
+        S.voice_again, S.voice_undo_at = None, float("-inf"); S.voice_undo.clear()
         S.cur, S.tgt, S.pick_task, S.voice_task, S.gesture, S.held, S.voice_ask = list(START), list(START), None, None, None, None, None
         loop = asyncio.create_task(sv.control_loop())
         app = web.Application(); sv.add_appy_routes(app)
@@ -843,10 +843,11 @@ def test_with_appys_ear_an_unnamed_stop_he_hears_still_stops():
         for mode in ("banter", "focus"):
             for talking in (False, True):
                 sv.APPY.seen(mode, ear=True); sv.APPY.talking(talking); seq = sv.APPY.seq
-                for text in ("Stop!", "stop"):
+                for text in ("Stop!", "stop", "Stop, stop!", "stop stop stop", "No, stop!", "Oh stop", "stop moving",
+                             "Stop the arm", "Dummy, stop stop!", "Stop Dummy"):
                     ev, stopped = await say(text)
                     assert stopped and ev["cmd"] == "stop" and ev["result"] == "stopped", (mode, talking, ev)
-                for text in ("Stop the music.", "don't stop", "up", "nice weather"):
+                for text in ("Stop the music.", "don't stop", "up", "nice weather", "Fifi, stop", "Appy, stop talking"):
                     ev, stopped = await say(text)
                     assert not stopped and ev["kind"] == "nowake" and ev.get("cmd") is None, (mode, talking, ev)
                 assert not [e for e in sv.APPY.events_since(seq) if e["kind"] == "heard"]
@@ -855,6 +856,29 @@ def test_with_appys_ear_an_unnamed_stop_he_hears_still_stops():
         sv.APPY.talking(False); sv.APPY.talk_end = float("-inf"); sv.APPY.seen("focus"); h.keep_awake(0)
         ev, stopped = await say("stop")                                 # Appy has no ear: his to decide, as ever
         assert not stopped and ev["result"] == "passed to Appy", ev
+    _run(go, live=True, limp=0)
+
+
+def test_a_stop_appy_didnt_send_is_told_to_him():
+    """So a request already with him doesn't move the arm after it. His own he has dated himself."""
+    import numpy as np, hearing as H
+    async def go(c):
+        def told(seq): return [(e["by"], e.get("ago")) for e in sv.APPY.events_since(seq) if e["kind"] == "stopped"]
+        page = _Page(); S.clients.add(page)
+        for mode, ear in (("banter", True), ("focus", True), ("banter", False), ("focus", False)):
+            sv.APPY.seen(mode, ear=ear); seq = sv.APPY.seq
+            await sv.voice_event(_ear("stop", began=time.time() - 2.5))
+            (by, ago), = told(seq); assert by == "dummy" and 2.4 <= ago <= 3.5, (by, ago)
+            seq = sv.APPY.seq; await sv.voice_event(_ear("stop")); assert told(seq) == [("dummy", 0.0)]
+            seq = sv.APPY.seq; await sv.handle(page, {"type": "stop"}); assert told(seq) == [("page", 0.0)]
+            seq = sv.APPY.seq; await _post(c, "/appy/stop"); assert [by for by, _ in told(seq)] == ["appy"]
+            seq = sv.APPY.seq; await _post(c, "/appy/say", {"text": "stop"}); assert told(seq) == []
+            seq = sv.APPY.seq; await sv.voice_event(_ear("up")); assert told(seq) == []
+        heard = []                                                      # the real Hearing says when he began
+        h = H.Hearing({"mode": "wake"}, lambda *a: None, heard.append, lambda s: None)
+        h.ok = False; h.sound = lambda n, *a: None; h._asr = lambda audio, hot: ("Dummy, stop", 0.01, 0.0); t = time.time()
+        h._handle(H.Utterance(np.zeros(2 * H.SR, np.float32), 1.0, "vad", -20.0, t - 1.0, h.gen))
+        assert abs(heard[0]["began"] - (t - 3.0)) < 0.05, heard
     _run(go, live=True, limp=0)
 
 
@@ -911,6 +935,27 @@ def test_a_follow_up_counts_only_soon_after_a_step():
         S.voice_again_at -= sv.AGAIN_S - 1; at = S.voice_again_at
         r = await say("faster"); assert r["ok"] and S.voice_again_at == at, r
     _run(go, live=True, limp=0)
+
+
+def test_undo_without_his_name_takes_back_point_down_and_straighten_too():
+    async def go(c):
+        def down(*a, **k): S.tgt[3] += 10; return True                  # straight down is in reach of few poses
+        sv.move_tip = down
+        S.tgt[4] += 20; S.cur = list(S.tgt)
+        say = lambda text: _post(c, "/appy/say", {"text": text, "need_wake": False, "follow_up": True})
+        for line in ("Dummy, straighten", "Dummy, point down"):
+            before = list(S.tgt)
+            r = await _post(c, "/appy/say", {"text": line, "need_wake": True}); assert r["ok"] and S.tgt != before, r
+            for text in ("a bit more", "right", "faster"):              # nothing to repeat or go on from
+                r = await say(text); assert not r["ok"], (line, text, r)
+            S.voice_undo_at -= sv.AGAIN_S + 1; r = await say("undo"); assert not r["ok"], r
+            S.voice_undo_at += sv.AGAIN_S + 1; r = await say("undo")
+            assert r["ok"] and S.tgt[:5] == before[:5], (line, r)
+            await _done_event(c, r["id"])
+            S.voice_undo_at = float("-inf")
+    saved = sv.move_tip
+    try: _run(go, live=True, limp=0)
+    finally: sv.move_tip = saved
 
 
 def test_a_step_that_failed_opens_nothing():

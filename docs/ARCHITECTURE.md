@@ -344,6 +344,9 @@ id; the server decides what that means.
      after filler words are dropped. "Hey Dummy, please come here" works; "Dummy, can you start the
      pose estimation again?" doesn't.
 
+  Before all that, a line of at most 10 words made only of stop words, filler and his name ("no, stop!", "stop the arm",
+  "stop, Dummy") is a stop (`Matcher._stop`).
+
   A not / never / n't rules every path out. Two phrases read too much like another command to ever
   act: "slower" (like "lower") and "closer" (like "close"). They come back as unknown with a hint
   saying what to say instead. A phrase whose filler-free form would read like another command

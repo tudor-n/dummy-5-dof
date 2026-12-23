@@ -350,6 +350,7 @@ class S:
     voice_undo = collections.deque(maxlen=10)   # the poses before the last spoken steps, for "undo"
     voice_again = None    # (command, amount) of the last spoken step, for "again"
     voice_again_at = 0.0  # when it was done (time.monotonic)
+    voice_undo_at = float("-inf")   # when a move only "undo" goes on from (point down, straighten) was done
     voice_ask = None      # {what, until, fut}: a spoken pick waiting for "yes"
     held = None           # {x, y, name}: what a pick is holding, and the spot it came from
 
@@ -1518,7 +1519,9 @@ async def handle(ws, m):
         await broadcast({"type": "cfg", "cfg": S.cfg})
 
     # ---------- camera / vision / pick ----------
-    elif t == "stop": do_stop()
+    elif t == "stop":
+        do_stop()
+        if ws is not VOICE: APPY.push("stopped", by="page", ago=0.0)    # (a spoken one, or Appy's, is told where it came in)
     elif t == "client": log("client: " + str(m.get("info", ""))[:300])
     elif t == "jog":
         tip = tool_state()
@@ -2020,6 +2023,7 @@ async def voice_act(cmd, say, arg=None, ev=None):
     if "F" in flags: follow_off(f'you said "{say}"', "info")
     r = await fn(cmd, say, arg, ev)
     if r[1] and "s" in flags: S.voice_again, S.voice_again_at = (cmd, arg), time.monotonic()
+    if r[1] and cmd in ("point_down", "roll_center"): S.voice_undo_at = time.monotonic()
     return r
 
 async def voice_relax(appy=False):
@@ -2077,7 +2081,10 @@ async def voice_event(ev):
         ev["result"], ev["ok"] = "passed to Appy", True
         log(f'Voice: "{ev.get("text", "")}" -> passed to Appy')
         VOICEQ.append(ev); await broadcast({"type": "voice_heard", "ev": ev}); return
-    if ev.get("cmd") == "stop": APPY.note("stopped", "dummy")
+    if ev.get("cmd") == "stop":
+        APPY.note("stopped", "dummy")
+        now = time.time()                       # Appy may not have heard it, and still have a request from before it
+        APPY.push("stopped", by="dummy", ago=round(max(0.0, now - ev.get("began", now)), 2))
     if ev.get("kind") == "command" and ev.get("cmd") != "stop" and APPY.alive() \
             and APPY.duplicate(ev["cmd"], ev.get("arg"), "dummy"):
         ev["result"], ev["ok"] = "already done: Appy's mic heard it too", True
@@ -2911,7 +2918,8 @@ async def appy_say(req):
     base = {"kind": m["kind"], "cmd": m.get("cmd"), "id": None, "pending": False}
     if follow_up and m.get("cmd") not in AFTER_STEP:            # maybe talk that wasn't for him: he does nothing at all
         return _appy_json({**base, "ok": False, "result": "not without his name: only steps, again, undo, slower, faster and stop"})
-    if follow_up and m["cmd"] != "stop" and not step_recent():  # "Right." after a wave isn't "go right"
+    undoes = m.get("cmd") == "undo" and time.monotonic() - S.voice_undo_at <= AGAIN_S     # "point down" ... "undo"
+    if follow_up and m["cmd"] != "stop" and not step_recent() and not undoes:  # "Right." after a wave isn't "go right"
         return _appy_json({**base, "ok": False, "result": "not without his name: no step just now to go on from"})
     if m["kind"] == "command" and m.get("cmd") != "stop" and (
             intent != "tudor_asked" and (intent != "appy_own" or m.get("cmd") not in APPY_OWN_CMDS)):
