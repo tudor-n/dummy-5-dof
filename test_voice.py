@@ -204,6 +204,19 @@ def test_chatter_with_the_name_is_still_not_a_command():
         assert kind(text) == "unknown", f"{text!r} -> {kind(text)}"
 
 
+def test_a_bit_more_is_again():
+    for more in ("a bit more", "a little more", "a little bit more", "A bit more, please.", "more"):
+        assert arg(f"Dummy, {more}") == ("again", None), more
+        r = M.match(more, need_wake=False); assert r["cmd"] == "again" and "arg" not in r, (more, r)
+        assert M.match(more)["kind"] == "nowake", more                    # outside the window it needs the name
+    assert arg("Dummy, a bit more up") == ("up", {"n": None, "unit": None, "size": "small"})
+    for text in ("Dummy, a bit sore", "Dummy, a little bored", "Dummy, not a bit more", "Dummy, a bit more tea", "Dummy, a bit"):
+        assert kind(text) == "unknown", (text, kind(text))                # only as said: nothing fuzzy near it
+    h = _hearing(asr_delay=0.0, text="A bit more.")
+    h.keep_awake(5.0, {"left", "again", "stop"}); h._handle(_utt(h))
+    assert [e.get("cmd") for e in h.events] == ["again"], h.events        # his own no-name window takes it
+
+
 def test_the_window_after_a_step_takes_only_steps():
     h = _hearing(asr_delay=0.0, text="left")
     h.keep_awake(5.0, {"left", "again", "stop"})

@@ -828,10 +828,28 @@ def test_the_server_tells_hearing_what_to_leave():
     _run(go)
 
 
+def test_the_page_doesnt_say_he_listens_after_a_name_left_to_appy():
+    """voice_panel.js line(), run by node (skipped without it)."""
+    import pathlib, re, shutil, subprocess
+    if shutil.which("node") is None: print("        (skipped: no node)"); return
+    js = (pathlib.Path(sv.__file__).parent / "voice_panel.js").read_text()
+    fn = re.search(r"\n  function line\(ev\) \{.*?\n  \}\n", js, re.S).group(0)
+    async def go(c):
+        bare = _ear(kind="wake", text="Dummy")
+        sv.APPY.seen("focus", ear=True); left = dict(bare); await sv.voice_event(left)
+        evs = [left, bare, {**bare, "result": "nodded", "ok": True}]
+        out = subprocess.run(["node", "-e", "var A = {RARR: '>'}; function q(w) { return w; } function wakeWord() { return 'Dummy'; }"
+                              + fn + f"console.log(JSON.stringify({json.dumps(evs)}.map(line)))"], capture_output=True, text=True, check=True)
+        got.extend(json.loads(out.stdout))
+    got = []; _run(go, live=True, limp=0)
+    assert got == [["a", "Dummy > left to Appy's ear"], ["a", "Dummy > listening for the command"],
+                   ["a", "Dummy > listening for the command \u00b7 nodded"]], got
+
+
 def test_a_follow_up_takes_only_steps():
     async def go(c):
         say = lambda text: _post(c, "/appy/say", {"text": text, "need_wake": False, "follow_up": True})
-        for text in ("wave", "pick up the pen", "relax", "yes", "blah blah", "a bit more", "Dummy", ""):
+        for text in ("wave", "pick up the pen", "relax", "yes", "blah blah", "up a bit more", "Dummy", ""):
             r = await say(text)
             assert r["ok"] is False and r["id"] is None and r["pending"] is False and r["result"], (text, r)
             await asyncio.sleep(0.02)
@@ -841,6 +859,21 @@ def test_a_follow_up_takes_only_steps():
         assert r["ok"] and r["cmd"] == "up" and S.tgt != START, r
         r = await say("stop"); assert r["ok"] and r["cmd"] == "stop", r
     _run(go, live=True, limp=0)
+
+
+def test_a_bit_more_as_a_follow_up_repeats_the_last_step():
+    async def go(c):
+        S.voice_again = None
+        more = lambda: _post(c, "/appy/say", {"text": "A bit more.", "need_wake": False, "follow_up": True})
+        r = await more()
+        assert r["ok"] is False and r["cmd"] == "again" and r["result"] == "nothing to repeat" and S.tgt == START, r
+        r = await _post(c, "/appy/say", {"text": "Dummy, turn left", "need_wake": True}); assert r["ok"], r
+        await _done_event(c, r["id"]); one = S.tgt[0] - START[0]; assert abs(one) > 1
+        r = await more(); assert r["ok"] and r["cmd"] == "again", r
+        assert abs(S.tgt[0] - START[0] - 2 * one) < 0.5, (S.tgt, one)     # the same step once more
+    saved = S.voice_again
+    try: _run(go, live=True, limp=0)
+    finally: S.voice_again = saved
 
 
 def test_a_follow_up_keeps_the_other_gates():

@@ -90,6 +90,9 @@ COMMANDS = {
     "scold": ("bad boy", "bad robot", "naughty", "shame on you"),
     "trick": ("do a trick", "show off", "surprise me"),
 }
+# Phrases that count only as said, filler aside, and never fuzzily: among COMMANDS, "a little bit freeze" would
+# come out as "a little bit more" (again), and move him.
+AS_SAID = {"again": ("a bit more", "a little more", "a little bit more")}
 # What the Voice tab shows for each (and what the Commands page lists it as)
 SAY = {"follow": "come here", "home": "start pose", "relax": "relax", "stop": "stop",
        "up": "up", "down": "down", "left": "left", "right": "right", "toward": "toward me", "away": "away",
@@ -275,6 +278,8 @@ class Matcher:
             for p in ps:
                 self.exact.setdefault(" ".join(normalize(p)), c)
                 if not as_said(c, p): self.exact.setdefault(" ".join(_core(normalize(p))), c)
+        for c, ps in AS_SAID.items():
+            for p in ps: self.exact.setdefault(" ".join(_core(normalize(p))), c)
         self.slots = sorted(((c, v.split()) for c, vs in SLOTS for v in vs), key=lambda cv: -len(cv[1]))
 
     def find_wake(self, words):

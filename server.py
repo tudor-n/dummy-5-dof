@@ -2053,7 +2053,7 @@ async def voice_event(ev):
         ev["result"], ev["ok"] = "dropped: Appy was talking (his voice, not Tudor's)", False
         VOICEQ.append(ev); await broadcast({"type": "voice_heard", "ev": ev}); return
     if voice_leaves(ev):        # Appy's mic array hears the room and sends him what is his: this ear only stops
-        ev["result"], ev["ok"] = "left to Appy's ear", True
+        ev["result"], ev["ok"], ev["left"] = "left to Appy's ear", True, True      # (left: for the page's line)
         VOICEQ.append(ev); await broadcast({"type": "voice_heard", "ev": ev}); return
     if appy_link.ear_decision(ev, APPY.mode, APPY.routing()) == "forward":
         # Appy routes what is said in the lab (banter), or it wasn't for DUMMY (focus): Appy decides

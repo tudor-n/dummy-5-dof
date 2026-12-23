@@ -347,7 +347,7 @@
   function line(ev) {
     var k = ev.kind, src = ev.source == 'ptt' ? 'push to talk · ' : '', ww = q(wakeWord());
     if (k == 'command') return [ev.ok ? 'g' : 'a', src + said(ev).toUpperCase() + ' ' + A.RARR + ' ' + ev.result];
-    if (k == 'wake') return ['a', ww + ' ' + A.RARR + ' listening for the command' + (ev.result ? ' · ' + ev.result : '')];
+    if (k == 'wake') return ['a', ww + ' ' + A.RARR + ' ' + (ev.left ? ev.result : 'listening for the command' + (ev.result ? ' · ' + ev.result : ''))];
     if (k == 'nowake') return ['', 'no ' + ww + ' first: ignored'];
     if (k == 'unknown') return [ev.wake || ev.source == 'ptt' ? 'a' : '', src + 'not a command' + (ev.hint ? ': ' + ev.hint : '') + (ev.result ? ' \u00b7 ' + ev.result : '')];
     if (k == 'noise') return ['', 'noise, not speech: ignored'];
