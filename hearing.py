@@ -90,6 +90,9 @@ COMMANDS = {
     "scold": ("bad boy", "bad robot", "naughty", "shame on you"),
     "trick": ("do a trick", "show off", "surprise me"),
 }
+# Phrases that count only as said, filler aside, and never fuzzily: among COMMANDS, "a little bit freeze" would
+# come out as "a little bit more" (again), and move him.
+AS_SAID = {"again": ("a bit more", "a little more", "a little bit more")}
 # What the Voice tab shows for each (and what the Commands page lists it as)
 SAY = {"follow": "come here", "home": "start pose", "relax": "relax", "stop": "stop",
        "up": "up", "down": "down", "left": "left", "right": "right", "toward": "toward me", "away": "away",
@@ -161,6 +164,10 @@ ONES = {w: i for i, w in enumerate("zero one two three four five six seven eight
 TENS = {w: 10 * (i + 2) for i, w in enumerate("twenty thirty forty fifty sixty seventy eighty ninety".split())}
 NEGATIONS = frozenset(("not", "never"))
 FILLER = frozenset("please now uh um er hey ok okay so the to go and a an your you can could would just".split())
+# A short line of only these (and FILLER, and his name), with a stop word in it, is a stop: "no, stop!", "stop the arm"
+STOP_WORDS = frozenset("stop halt freeze stay holdit".split())
+STOP_FILLER = FILLER | frozenset("no nope oh wait whoa woah hold hang on it that moving right arm robot".split())
+STOP_MAX_WORDS = 10
 MODELS = ("small.en", "medium.en", "large-v3-turbo")
 
 WAKE_WITHIN = 3      # the wake word must be one of the first words: "hey dummy", "ok so dummy"
@@ -275,6 +282,8 @@ class Matcher:
             for p in ps:
                 self.exact.setdefault(" ".join(normalize(p)), c)
                 if not as_said(c, p): self.exact.setdefault(" ".join(_core(normalize(p))), c)
+        for c, ps in AS_SAID.items():
+            for p in ps: self.exact.setdefault(" ".join(_core(normalize(p))), c)
         self.slots = sorted(((c, v.split()) for c, vs in SLOTS for v in vs), key=lambda cv: -len(cv[1]))
 
     def find_wake(self, words):
@@ -331,6 +340,19 @@ class Matcher:
         """(command or None, best score, margin over the runner-up command)."""
         return self.parse(words)[:3]
 
+    def _stop(self, words):
+        """None unless the words are only a stop (STOP_WORDS), else whether his name is among them. A phrase
+        he knows as something else (one he was taught) stays that."""
+        rest, named, i = [], False, 0
+        while i < len(words):
+            w = next((w for w in self.wakes if words[i:i + len(w)] == w), None)
+            if w: named = True; i += len(w)
+            else: rest.append(words[i]); i += 1
+        if self.exact.get(" ".join(rest), "stop") != "stop": return None
+        rest = " ".join(rest).replace("hold it", "holdit").split()
+        if len(rest) > STOP_MAX_WORDS or not any(w in STOP_WORDS for w in rest): return None
+        return named if all(w in STOP_WORDS or w in STOP_FILLER for w in rest) else None
+
     def match(self, text, need_wake=True):
         """What a transcript means. kind is one of:
         empty    nothing (or only noise) was heard
@@ -340,6 +362,9 @@ class Matcher:
         command  cmd says which"""
         words = normalize(text)
         if not words: return {"kind": "empty"}
+        named = self._stop(words)                   # first: his name may be anywhere in a stop ("Stop, Dummy!")
+        if named or (named is not None and not need_wake):
+            return {"kind": "command", "cmd": "stop", "score": 1.0, "margin": 1.0, "wake": named, "words": len(_core(words))}
         i = self.find_wake(words)
         if i is None and need_wake: return {"kind": "nowake"}
         rest = words[i:] if i is not None else words
@@ -781,10 +806,12 @@ class Hearing:
     Settings are a plain dict that save(dict) persists (voice.json)."""
     CLIPS = 20
 
-    def __init__(self, settings, log, on_event, save, arm_tone=None):
+    def __init__(self, settings, log, on_event, save, arm_tone=None, leaves=None, doubled=None):
         self.s = dict(DEFAULTS); self.s.update({k: v for k, v in (settings or {}).items() if k in DEFAULTS})
         self.log, self.on_event, self.save = log, on_event, save
         self.arm_tone = arm_tone        # server.arm_play: sounds go to the arm's speaker when it has one
+        self.leaves = leaves or (lambda ev: False)      # server.voice_leaves: what Appy's ear takes, so no chime here
+        self.doubled = doubled or (lambda ev: False)    # server.voice_doubled: Appy's ear had this line, no chime either
         self.matcher = self._matcher(); self.sounds = None
         self.seg = Segmenter(thr=self.s["vad_threshold"], end_silence=self.s["end_silence"])
         self.q = queue.Queue(maxsize=4)
@@ -961,6 +988,7 @@ class Hearing:
         finally: self.thinking = False
         if u.gen != self.gen: return                 # ...or one that came while it was being transcribed
         self.asr_ms = round(ms)
+        ev.update(began=round(u.t_end - len(u.audio) / SR, 2))             # when he began saying it (time.time)
         ev.update(text=text, ms=round(ms), latency=round((time.time() - u.t_end) * 1000), no_speech=round(nsp, 2))
         if nsp > NO_SPEECH: text = ""                                      # Whisper thinks it was noise
         tr = self.train                              # read once: Stop on the tab may clear it meanwhile
@@ -987,12 +1015,17 @@ class Hearing:
         if awake and only is not None and u.source == "vad" and not r.get("wake") and r["kind"] in ("command", "unknown") \
                 and r.get("cmd") not in only:
             r = {"kind": "nowake"}
+        if r["kind"] in ("nowake", "wake", "unknown") and self.leaves({**ev, **r}):
+            m = self.matcher.match(text, need_wake=False)   # Appy's ear has the room, but it may have missed a stop:
+            if m.get("cmd") == "stop": r = m                # one he hears acts here, name or not
         ev.update(r)
         if r.get("cmd"): ev["say"] = said(r)
+        if self.leaves(ev): self.on_event(ev); return       # shown, but no beep, and the no-name window stays as it is
         if r["kind"] == "wake" and u.source == "vad":
-            self.keep_awake(self.s["awake_window"]); self.sound("wake")
+            self.keep_awake(self.s["awake_window"])
+            if not self.doubled(ev): self.sound("wake")
         elif r["kind"] == "command": self.keep_awake(0)        # the server opens it again after a step
-        elif r["kind"] == "unknown" and (r.get("wake") or u.source == "ptt") and r["words"] <= 4:
+        elif r["kind"] == "unknown" and (r.get("wake") or u.source == "ptt") and r["words"] <= 4 and not self.doubled(ev):
             self.sound("huh" if self.s["personality"] else "no")    # a short miss after the name; a long sentence is just talk
         self.on_event(ev)
 

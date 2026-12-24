@@ -72,6 +72,29 @@ def test_push_to_talk_needs_no_wake_word():
         assert kind(text, need_wake=False) == cmd, f"{text!r} -> {kind(text, need_wake=False)}, wanted {cmd}"
 
 
+PANIC = ("Stop, stop!", "stop stop stop", "No, stop!", "Oh stop", "stop moving", "Stop the arm", "Stop it now, please",
+         "wait, wait, stop!", "No, hold it!", "Whoa, freeze!", "stop right now")
+
+
+def test_a_stop_however_he_says_it():
+    for text in PANIC + ("stop", "Freeze!"):
+        assert kind(text, need_wake=False) == "stop", text
+        assert kind(text) == "nowake", text                              # without his name only where one counts
+        for named in (f"Dummy, {text}", f"{text}, Dummy!"):
+            r = M.match(named); assert r["kind"] == "command" and r["cmd"] == "stop" and r["wake"] is True, (named, r)
+    for text in ("Dummy, stop stop!", "Stop Dummy", "no no no no stop dummy"): assert kind(text) == "stop", text
+    m = H.Matcher(wake_aliases=["dumb me"]); assert kind("stop, dumb me", m=m) == "stop"
+
+
+def test_what_is_no_stop_for_him():
+    for text in ("Stop the music", "don't stop", "Fifi, stop", "Appy, stop talking", "never stop", "bus stop", "wait", "no, no",
+                 "the arm", "stop looking at me", "stop " * 11):
+        for t in (text, f"Dummy, {text}"): assert kind(t, need_wake=False) != "stop", (t, M.match(t, need_wake=False))
+    assert kind("Dummy") == "wake" and kind("Dummy, stop looking") == "detect_off" and kind("Dummy, stop listening") == "listen_off"
+    m = H.Matcher(phrase_aliases={"rest": ["stop moving"]})              # a phrase he was taught stays what it is
+    assert kind("Dummy, stop moving", m=m) == "rest" and kind("Dummy, stop, stop moving", m=m) == "stop"
+
+
 def test_close_commands_are_not_confused():
     assert kind("Dummy, stop following") == "stop"
     assert kind("Dummy, follow") == "follow"
@@ -202,6 +225,19 @@ def test_chatter_with_the_name_is_still_not_a_command():
     for text in ("Dummy, I'm going to lunch", "Dummy is a funny name", "Dummy, what's up", "Dummy, hello there",
                  "Dummy, that's right", "Dummy, no way", "Dummy, are you ok", "Dummy, sorry", "Dummy, the cup is over there"):
         assert kind(text) == "unknown", f"{text!r} -> {kind(text)}"
+
+
+def test_a_bit_more_is_again():
+    for more in ("a bit more", "a little more", "a little bit more", "A bit more, please.", "more"):
+        assert arg(f"Dummy, {more}") == ("again", None), more
+        r = M.match(more, need_wake=False); assert r["cmd"] == "again" and "arg" not in r, (more, r)
+        assert M.match(more)["kind"] == "nowake", more                    # outside the window it needs the name
+    assert arg("Dummy, a bit more up") == ("up", {"n": None, "unit": None, "size": "small"})
+    for text in ("Dummy, a bit sore", "Dummy, a little bored", "Dummy, not a bit more", "Dummy, a bit more tea", "Dummy, a bit"):
+        assert kind(text) == "unknown", (text, kind(text))                # only as said: nothing fuzzy near it
+    h = _hearing(asr_delay=0.0, text="A bit more.")
+    h.keep_awake(5.0, {"left", "again", "stop"}); h._handle(_utt(h))
+    assert [e.get("cmd") for e in h.events] == ["again"], h.events        # his own no-name window takes it
 
 
 def test_the_window_after_a_step_takes_only_steps():

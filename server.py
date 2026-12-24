@@ -349,6 +349,8 @@ class S:
     slow = 0.0            # deg/s cap while park() comes down onto the desk (0 = the speed slider alone)
     voice_undo = collections.deque(maxlen=10)   # the poses before the last spoken steps, for "undo"
     voice_again = None    # (command, amount) of the last spoken step, for "again"
+    voice_again_at = 0.0  # when it was done (time.monotonic)
+    voice_undo_at = float("-inf")   # when a move only "undo" goes on from (point down, straighten) was done
     voice_ask = None      # {what, until, fut}: a spoken pick waiting for "yes"
     held = None           # {x, y, name}: what a pick is holding, and the spot it came from
 
@@ -1517,7 +1519,9 @@ async def handle(ws, m):
         await broadcast({"type": "cfg", "cfg": S.cfg})
 
     # ---------- camera / vision / pick ----------
-    elif t == "stop": do_stop()
+    elif t == "stop":
+        do_stop()
+        if ws is not VOICE: APPY.push("stopped", by="page", ago=0.0)    # (a spoken one, or Appy's, is told where it came in)
     elif t == "client": log("client: " + str(m.get("info", ""))[:300])
     elif t == "jog":
         tip = tool_state()
@@ -1652,7 +1656,7 @@ def voice_boot():
         from hearing import Hearing
         try: s = json.loads(VOICE_PATH.read_text())
         except (OSError, ValueError): s = {}
-        HEAR = Hearing(s, log, voice_from_thread, voice_save, arm_tone=arm_play); HEAR.apply()
+        HEAR = Hearing(s, log, voice_from_thread, voice_save, arm_tone=arm_play, leaves=voice_leaves, doubled=voice_doubled); HEAR.apply()
         if HEAR.s["mode"] != "off": log(f"Voice: {voice_mode_text()} (as it was left)")
     except Exception as e:
         HEAR = None; print("Voice disabled:", e)
@@ -1662,6 +1666,14 @@ def voice_from_thread(ev):
     def go():
         task = asyncio.ensure_future(voice_event(ev)); _VOICE_BG.add(task); task.add_done_callback(_VOICE_BG.discard)
     if LOOP is not None: LOOP.call_soon_threadsafe(go)
+
+def voice_leaves(ev):
+    """Whether what his own ear heard is left to Appy's (Hearing asks before it chimes, voice_event before it acts)."""
+    return appy_link.ear_decision(ev, APPY.mode, APPY.routing(), APPY.ear) == "ignore"
+
+def voice_doubled(ev):
+    """Whether Appy's ear just made him do something: his name, or a phrase he doesn't know, is then that same line."""
+    return APPY.alive() and APPY.other_did("dummy")
 
 def voice_status():
     vs = HEAR.status(); vs["gesture"] = {"on": bool(S.gesture), "last": S.gesture_last}
@@ -1720,6 +1732,7 @@ GRIP_S = {"open": (0.4, 1.0, 2.5), "close": (0.4, 1.5, 2.5)}   # seconds of driv
 SPEEDS = (20.0, 60.0, 120.0, 180.0)          # the speed buttons
 STEPS = frozenset(TOWARD) | {"turn_left", "turn_right", "tilt_up", "tilt_down", "roll_left", "roll_right", "open", "close"}
 AFTER_STEP = STEPS | {"again", "undo", "stop", "slower", "faster"}   # all the no-name window after a step takes
+AGAIN_S = 15.0                               # how long after a step "again" repeats it, and a line without his name counts
 ASK_S = 8.0                                  # how long a spoken pick waits over the object for "yes"
 
 def voice_amount(steps, arg, numbers=True):
@@ -1855,8 +1868,12 @@ async def v_undo(cmd, say, arg, ev):
     S.tgt[:5] = S.voice_undo.pop(); S.tool = tool_from_tgt()
     return "back to where it was", True
 
+def step_recent():
+    """Whether a spoken step (or an "again") was done within AGAIN_S."""
+    return bool(S.voice_again) and time.monotonic() - S.voice_again_at <= AGAIN_S
+
 async def v_again(cmd, say, arg, ev):
-    if not S.voice_again: return "nothing to repeat", False
+    if not step_recent(): return "nothing to repeat", False
     from hearing import SAY
     c, a = S.voice_again
     return await voice_act(c, SAY.get(c, c), a, ev)
@@ -2005,7 +2022,8 @@ async def voice_act(cmd, say, arg=None, ev=None):
         S.pick_task.cancel(); await asyncio.wait([S.pick_task], timeout=2.0)
     if "F" in flags: follow_off(f'you said "{say}"', "info")
     r = await fn(cmd, say, arg, ev)
-    if r[1] and "s" in flags: S.voice_again = (cmd, arg)
+    if r[1] and "s" in flags: S.voice_again, S.voice_again_at = (cmd, arg), time.monotonic()
+    if r[1] and cmd in ("point_down", "roll_center"): S.voice_undo_at = time.monotonic()
     return r
 
 async def voice_relax(appy=False):
@@ -2028,10 +2046,31 @@ async def voice_relax(appy=False):
     except asyncio.CancelledError:
         log("Voice: relax cancelled while folding - the arm stays engaged", "warn"); raise
 
+def name_busy():
+    """Why his name gets no nod now, or '': never over a relax fold or another gesture."""
+    return "personality is off" if not HEAR.s["personality"] else "busy" if S.voice_task and not S.voice_task.done() else ""
+
+async def name_reaction(ev):
+    """A bare "Dummy" gets a nod; a short phrase after it that isn't a command, a puzzled head tilt.
+    From his own ear (Hearing already chimed) or Appy's; nothing if the other ear just made him act or react:
+    that was this line, maybe written differently."""
+    g = "nod" if ev["kind"] == "wake" else "huh"; ear = "appy" if ev.get("source") == "appy" else "dummy"
+    if APPY.alive():
+        if APPY.other_did(ear, take=True): return "already done: both ears heard it", ear == "dummy"
+        APPY.duplicate(g, None, ear)        # (never one here: this notes it for the other ear)
+    why = name_busy()
+    if why: return f"didn't {gestures.VERB[g]}: {why}", False
+    if HEAR.s["dry_run"]: return f"dry run: would {gestures.VERB[g]}", True
+    if not S.clients: return "no page is open", False
+    return await (life_react("wake" if g == "nod" else g) if LIFE is not None else voice_gesture(g))
+
 async def voice_event(ev):
     if ev.get("cmd") != "stop" and ev.get("source") != "ptt" and APPY.alive() and APPY.echo():
         # Appy is talking ("Dummy, put it down" in his reply): his voice, not an order. A stop still acts.
         ev["result"], ev["ok"] = "dropped: Appy was talking (his voice, not Tudor's)", False
+        VOICEQ.append(ev); await broadcast({"type": "voice_heard", "ev": ev}); return
+    if voice_leaves(ev):        # Appy's mic array hears the room and sends him what is his: this ear only stops
+        ev["result"], ev["ok"], ev["left"] = "left to Appy's ear", True, True      # (left: for the page's line)
         VOICEQ.append(ev); await broadcast({"type": "voice_heard", "ev": ev}); return
     if appy_link.ear_decision(ev, APPY.mode, APPY.routing()) == "forward":
         # Appy routes what is said in the lab (banter), or it wasn't for DUMMY (focus): Appy decides
@@ -2042,6 +2081,10 @@ async def voice_event(ev):
         ev["result"], ev["ok"] = "passed to Appy", True
         log(f'Voice: "{ev.get("text", "")}" -> passed to Appy')
         VOICEQ.append(ev); await broadcast({"type": "voice_heard", "ev": ev}); return
+    if ev.get("cmd") == "stop":
+        APPY.note("stopped", "dummy")
+        now = time.time()                       # Appy may not have heard it, and still have a request from before it
+        APPY.push("stopped", by="dummy", ago=round(max(0.0, now - ev.get("began", now)), 2))
     if ev.get("kind") == "command" and ev.get("cmd") != "stop" and APPY.alive() \
             and APPY.duplicate(ev["cmd"], ev.get("arg"), "dummy"):
         ev["result"], ev["ok"] = "already done: Appy's mic heard it too", True
@@ -2059,15 +2102,9 @@ async def voice_event(ev):
             if ev["ok"] and (ev["cmd"] in STEPS or ev["cmd"] == "again") and not HEAR.s["dry_run"]:
                 HEAR.keep_awake(HEAR.s["awake_window"], AFTER_STEP)    # "up ... up ... left" without the name each time
         log(f'Voice: "{ev.get("text", "")}" -> {ev["say"]}: {ev["result"]}', "ok" if ev["ok"] else "warn")
-    elif ev.get("kind") in ("wake", "unknown") and HEAR.s["personality"] and ev.get("gen") == HEAR.gen \
-            and not (S.voice_task and not S.voice_task.done()) \
+    elif ev.get("kind") in ("wake", "unknown") and ev.get("gen") == HEAR.gen and not name_busy() \
             and (ev.get("source") == "vad" if ev.get("kind") == "wake" else (ev.get("wake") or ev.get("source") == "ptt") and ev.get("words", 9) <= 4):
-        # A bare "Dummy" gets a nod (Hearing already chimed); a short phrase after it that isn't a
-        # command, a puzzled head tilt. Never over a relax fold or another gesture.
-        g = "nod" if ev["kind"] == "wake" else "huh"
-        ev["result"], ev["ok"] = (f"dry run: would {gestures.VERB[g]}", True) if HEAR.s["dry_run"] \
-            else ("no page is open", False) if not S.clients else \
-            await (life_react("wake" if g == "nod" else g) if LIFE is not None else voice_gesture(g))
+        ev["result"], ev["ok"] = await name_reaction(ev)
     VOICEQ.append(ev)
     await broadcast({"type": "voice_heard", "ev": ev})
 
@@ -2826,6 +2863,7 @@ def appy_state():
             "uptime_s": int(time.monotonic() - STARTED), "arm_link": link,
             "arm_up_s": int(time.monotonic() - S.up_at) if link in ("usb", "wifi") and S.up_at is not None else None,
             "talk_intents": list(APPY_TALK_INTENTS),
+            "follow_up": True,          # /appy/say knows follow_up
             "debug": S.debug_timing}   # the page's debug "No limits" (Appy can't set it)     # Appy's words he takes as talk, never as orders
 
 def _appy_json(d, status=200): return web.json_response(d, status=status, headers={"Cache-Control": "no-store"})
@@ -2858,12 +2896,14 @@ async def appy_watch(jid, ev, tasks, before_pick):
     APPY.finish(jid, ok, text, held=(S.held["name"] or "something") if S.held else None)
 
 async def appy_say(req):
-    """POST {text, need_wake, intent}: a phrase for DUMMY, as Tudor would say it ("pick up the pliers",
+    """POST {text, need_wake, intent, follow_up}: a phrase for DUMMY, as Tudor would say it ("pick up the pliers",
     "up 3 cm"). need_wake: Appy's mic heard it in focus mode, so it counts only if it names DUMMY.
+    follow_up: said without his name soon after a line to him, so only what his own no-name window takes counts,
+    and only within AGAIN_S of a step (a stop always).
     Answers at once; a command that takes a while ("pending") reports with a "done" event."""
     if not _appy_local(req): return _appy_json({"ok": False, "result": "Appy only, from this computer"}, 403)
     b = await _appy_body(req)
-    text = str(b.get("text", ""))[:300]; need_wake = bool(b.get("need_wake"))
+    text = str(b.get("text", ""))[:300]; need_wake = bool(b.get("need_wake")); follow_up = bool(b.get("follow_up"))
     intent = b.get("intent")
     if intent is not None and not isinstance(intent, str):      # (0 or false: not something Appy meant, nor Tudor)
         return _appy_json({"ok": False, "kind": "error", "id": None, "pending": False, "result": "intent must be a string"}, 400)
@@ -2876,6 +2916,11 @@ async def appy_say(req):
     if HEAR is None: return _appy_json({"ok": False, "kind": "error", "result": "DUMMY's voice module didn't load"})
     m = HEAR.matcher.match(text, need_wake=need_wake)
     base = {"kind": m["kind"], "cmd": m.get("cmd"), "id": None, "pending": False}
+    if follow_up and m.get("cmd") not in AFTER_STEP:            # maybe talk that wasn't for him: he does nothing at all
+        return _appy_json({**base, "ok": False, "result": "not without his name: only steps, again, undo, slower, faster and stop"})
+    undoes = m.get("cmd") == "undo" and time.monotonic() - S.voice_undo_at <= AGAIN_S     # "point down" ... "undo"
+    if follow_up and m["cmd"] != "stop" and not step_recent() and not undoes:  # "Right." after a wave isn't "go right"
+        return _appy_json({**base, "ok": False, "result": "not without his name: no step just now to go on from"})
     if m["kind"] == "command" and m.get("cmd") != "stop" and (
             intent != "tudor_asked" and (intent != "appy_own" or m.get("cmd") not in APPY_OWN_CMDS)):
         # a dig or a compliment is talk, never an order ("he could pick up the pliers if he weren't
@@ -2889,12 +2934,15 @@ async def appy_say(req):
     if m.get("refused_cmd"):
         return _appy_json({**base, "ok": False, "result": "not an order: Appy's own words"
                            + (" (Appy may only ask for gestures)" if intent == "appy_own" else "")})
+    if need_wake and intent == "tudor_asked" and (m["kind"] == "wake" or m["kind"] == "unknown" and m["words"] <= 4):
+        r, ok = await name_reaction({"kind": m["kind"], "source": "appy"})     # just his name, or a short miss after it
+        return _appy_json({**base, "ok": ok and not HEAR.s["dry_run"], "result": r})
     if m["kind"] != "command":
         why = {"nowake": "not for DUMMY (his name wasn't said)", "wake": "only his name", "empty": "nothing to do"}.get(
             m["kind"], "DUMMY doesn't know that command" + (f" ({m['hint']})" if m.get("hint") else ""))
         return _appy_json({**base, "ok": False, "result": why})
     cmd, arg = m["cmd"], m.get("arg")
-    if need_wake and APPY.duplicate(cmd, arg, "appy"):
+    if (need_wake or follow_up) and APPY.duplicate(cmd, arg, "appy"):
         return _appy_json({**base, "ok": False, "result": "already done: both ears heard it"})
     if cmd != "stop" and not S.live and "q" not in VOICE_DO.get(cmd, (None, ""))[1]:
         return _appy_json({**base, "ok": False, "result": "refused: Live is off"})
@@ -2985,7 +3033,7 @@ async def appy_stop(req):
     if not _appy_local(req): return _appy_json({"ok": False, "result": "Appy only, from this computer"}, 403)
     voice_cancel(); await handle(VOICE, {"type": "stop"})
     if HEAR is not None: HEAR.sound("ok")
-    APPY.push("stopped", by="appy")
+    APPY.push("stopped", by="appy"); APPY.note("stopped", "appy")
     return _appy_json({"ok": True, "result": "stopped"})
 
 async def appy_talking(req):
@@ -3021,17 +3069,17 @@ async def appy_state_handler(req):
     return _appy_json(appy_state())
 
 async def appy_events(req):
-    """GET ?since=N&mode=banter|focus&wait=S: the long poll. Each poll also says Appy is there, and
-    in which mode (it decides what DUMMY's own ear does)."""
+    """GET ?since=N&mode=banter|focus&wait=S&ear=1: the long poll. Each poll also says Appy is there, in
+    which mode, and whether its mic array works (they decide what DUMMY's own ear does)."""
     if not _appy_local(req): return _appy_json({"ok": False, "result": "Appy only, from this computer"}, 403)
     q = req.query
     try: since = int(q.get("since", 0)); wait = max(0.0, min(float(q.get("wait", APPY_POLL_MAX_S)), APPY_POLL_MAX_S))
     except ValueError: return _appy_json({"ok": False, "result": "bad since/wait"}, 400)
     mode = q.get("mode", "")
-    APPY.seen(mode)
+    APPY.seen(mode, ear=q.get("ear") == "1")
     if since > APPY.seq: since = 0                 # DUMMY restarted since Appy last read: start over
     got = await APPY.wait(since, wait)
-    APPY.seen(mode)
+    APPY.seen(mode, ear=APPY.ear)                  # as the newest poll said, which may not be this one
     return _appy_json({"seq": APPY.seq, "boot": APPY.boot, "events": got})
 
 def add_appy_routes(app):

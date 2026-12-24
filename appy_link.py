@@ -4,7 +4,8 @@ offline (test_appy_link.py).
 
 What it keeps:
 - whether Appy is there: Appy long-polls /appy/events, and each poll says which mode it is in
-  ("banter": Appy routes everything said in the lab; "focus": each one answers to its own name);
+  ("banter": Appy routes everything said in the lab; "focus": each one answers to its own name)
+  and whether Appy's own mic array is working (ear: DUMMY's ear then leaves everything but a stop to it);
 - the event feed Appy reads (a job finished, Live changed, something the ear heard for Appy);
 - Appy's jobs (a spoken command Appy sent that finishes later, like a pick), with the last line
   the log gave about it, which becomes its outcome;
@@ -26,6 +27,7 @@ DEDUPE_S = 3.0          # the same command from the other ear within this long i
 ECHO_S = 3.0            # after Appy stops talking, DUMMY's ear may still be transcribing his voice
 TALK_MAX_S = 60.0       # a "talking" Appy never ended (it crashed mid-sentence) stops counting after this
 MODES = ("banter", "focus")
+REACTIONS = ("nod", "huh")  # what a bare name, or a phrase he doesn't know, gets (no command ids)
 # Where Tudor is, in Appy's own place names (Appy: presence/places.py)
 PLACES = ("desk", "workbench", "doorway", "corner", "out", "unknown")
 PRESENCE_STALE_S = 120.0  # Appy resends every 60 s; older than this, his place is unknown
@@ -38,15 +40,17 @@ JOB_LINE = re.compile(r"^(PICK|Pick|pick |Hand-over|hand-over|Here you go|Put |P
 OUTCOME_LEVELS = ("ok", "warn", "err")
 
 
-def ear_decision(match, mode, routing):
+def ear_decision(match, mode, routing, ear=False):
     """What DUMMY's own ear does with what it heard (match: hearing's event, with kind, cmd, wake).
-    "act": as it always has; "forward": hand the words to Appy, don't act.
+    "act": as it always has; "forward": hand the words to Appy, don't act; "ignore": neither.
     A stop always acts here, at once. With no Appy routing, everything acts as before. In banter,
     Appy routes everything said; in focus, DUMMY answers to his name and forwards the rest (it may
-    be for Appy or fifi)."""
+    be for Appy or fifi). ear: Appy's own mic array works and brings DUMMY what is his, so this ear is
+    left with the stop (hearing.py makes one without his name a stop too); push to talk on DUMMY's page isn't the room's ear and works as without it."""
     kind = match.get("kind")
     if match.get("cmd") == "stop" or not routing or kind in ("empty", "noise", "train") or not match.get("text"):
         return "act"
+    if ear and match.get("source") != "ptt": return "ignore"
     if mode == "focus":
         return "forward" if kind == "nowake" else "act"
     return "forward"
@@ -60,6 +64,7 @@ class Link:
         self.clock = clock
         self.last_seen = None
         self.mode = "banter"
+        self.ear = False                    # Appy's mic array works, as of its last poll (counts only while routing)
         self.seq = 0
         self.boot = uuid.uuid4().hex[:12]   # new per process: seq starts over on a restart, this says so
         self.feed = collections.deque(maxlen=300)
@@ -76,9 +81,10 @@ class Link:
         self.stop_why = ""
 
     # ---------- is Appy there ----------
-    def seen(self, mode, now=None):
-        self.last_seen = self.clock() if now is None else now
+    def seen(self, mode, now=None, ear=False):
         if mode in MODES: self.mode = mode
+        self.ear = bool(ear)
+        self.last_seen = self.clock() if now is None else now      # last: once he counts as there, the rest is his
 
     def alive(self, now=None):
         now = self.clock() if now is None else now
@@ -177,3 +183,19 @@ class Link:
                 return True
             self.recent[key] = (source, now)
             return False
+
+    def note(self, what, source, now=None):
+        """This ear made him do something duplicate() doesn't see (a stop, which is never dropped)."""
+        now = self.clock() if now is None else now
+        with self.lock: self.recent[(what, source)] = (source, now)
+
+    def other_did(self, source, take=False, now=None):
+        """Whether the other ear made him act or react within DEDUPE_S: the two may write one line differently
+        ("Dummy, open" / "Dummy"), so what it was doesn't matter. take: this line is that one, so a reaction is
+        forgotten (the next name is a new one); a command stays, for duplicate() to drop if it still comes."""
+        now = self.clock() if now is None else now
+        with self.lock:
+            keys = [k for k, (s, t) in self.recent.items() if s != source and now - t <= DEDUPE_S]
+            if take:
+                for k in [k for k in keys if k[0] in REACTIONS][:1]: del self.recent[k]
+            return bool(keys)
