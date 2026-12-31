@@ -50,6 +50,9 @@ DARK_MEAN = 60       # metered mean under this: too dark to trust detection
 GLARE_SAT = 0.01     # more than this fraction of the table blown out: glare
 AE_TARGET = 110.0    # metered mean auto_expose aims for (leaves headroom under the glare)
 AE_TOL = 0.12        # within this fraction of the target is done
+AE_WASHED = 0.15     # more of the table blown out than this: it's the table itself, not a glare spot
+AE_BACKOFF = 0.6     # how far each step then dims
+AE_REFLECTION = 30   # the rest this dark and it's still blown out: a reflection after all, ignore it
 
 
 class Controls:
@@ -206,6 +209,9 @@ def ae_step(exp, gain, mean, exp_rng, gain_rng, cap, target=AE_TARGET, tol=AE_TO
 def auto_expose(ctl, measure, cap, settle=lambda: time.sleep(0.5), target=AE_TARGET, max_steps=16):
     """Switch the camera to manual and walk exposure/gain until measure()["mean"] is on target.
     measure must meter a frame taken AFTER the last write (settle waits for one).
+    The mean leaves the blown-out pixels out, so on a washed-out table it is only the dark things on
+    it, and those can sit right on target. With more than AE_WASHED blown out this dims whatever the
+    mean says, then stops at the first setting that isn't washed out, also when that is under target.
     Returns {ok, exposure, gain, mean, steps, why}."""
     qe = ctl.query(EXPOSURE_ABS)
     if qe is None:
@@ -219,14 +225,19 @@ def auto_expose(ctl, measure, cap, settle=lambda: time.sleep(0.5), target=AE_TAR
     ctl.set(EXPOSURE_ABS, exp)
     if gain is not None: ctl.set(GAIN, gain)
     mean, steps = None, 0
+    washed = backed_off = reflection = False
     for steps in range(1, max_steps + 1):
         settle()
-        mean = measure()["mean"]
-        e, g, done = ae_step(exp, gain, mean, erng, grng, cap, target)
+        m = measure(); mean = m["mean"]
+        washed = not reflection and m.get("sat", 0.0) > AE_WASHED
+        if washed and mean < AE_REFLECTION: reflection, washed, backed_off = True, False, False
+        if washed: backed_off = True
+        elif backed_off and mean < target: break      # brighter would wash it out again
+        e, g, done = ae_step(exp, gain, target / AE_BACKOFF if washed else mean, erng, grng, cap, target)
         if done: break
         if e != exp: exp = ctl.set(EXPOSURE_ABS, e)
         if g != gain: gain = ctl.set(GAIN, g)
-    ok = mean is not None and abs(mean - target) <= AE_TOL * target
+    ok = mean is not None and not washed and (abs(mean - target) <= AE_TOL * target or (backed_off and mean < target))
     why = "" if ok else ("too dark even at the exposure cap and full gain: add light or raise cam_max_exposure"
-                         if mean < target else "too bright even at the shortest exposure")
+                         if mean < target and not washed else "too bright even at the shortest exposure")
     return {"ok": ok, "exposure": exp, "gain": gain, "mean": mean, "steps": steps, "why": why}

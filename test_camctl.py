@@ -294,6 +294,53 @@ def test_auto_expose_reports_failure_when_the_room_is_too_dark():
     assert not r["ok"] and r["exposure"] == 200 and r["gain"] == 255, r
 
 
+def table(dev, *parts):
+    """The same camera looking at a table made of (share of the picture, brightness per unit of light),
+    clipped at white and metered by the real meter: sat and mean come out as they do on the bench."""
+    def frame():
+        light = dev.c[C.EXPOSURE_ABS]["value"] * (1 + dev.c[C.GAIN]["value"] / 64)
+        rows = [np.full((int(round(1000 * share)), 100), min(255, scene * light), np.uint8) for share, scene in parts]
+        return np.vstack(rows)
+    return frame, lambda: C.meter(frame())
+
+
+def test_auto_expose_backs_off_a_washed_out_table():
+    # 2026-12-31: set in the dark (full gain), run again with the light on. The white table was blown
+    # out and left out of the metering, and the black mat alone read 110, the target: "Exposure set",
+    # nothing changed, and no marker could be seen.
+    dev = uvc(); dev.c[C.EXPOSURE_ABS]["value"] = 200; dev.c[C.GAIN]["value"] = 255
+    light = 200 * (1 + 255 / 64)
+    frame, measure = table(dev, (0.55, 110 / light), (0.45, 5 * 110 / light))
+    assert abs(measure()["mean"] - C.AE_TARGET) < 2 and measure()["sat"] > 0.4, measure()
+    r = C.auto_expose(dev.controls(), measure, cap=200, settle=lambda: None)
+    assert r["ok"], r
+    assert measure()["sat"] == 0.0 and frame().max() > 120, (r, measure())    # nothing blown, and not dark
+
+
+def test_auto_expose_still_ignores_a_big_reflection():
+    # a lamp mirrored in the table stays white at any usable exposure: darkening for it only loses the table
+    dev = uvc()
+    frame, measure = table(dev, (0.8, 1.0), (0.2, 60.0))
+    r = C.auto_expose(dev.controls(), measure, cap=200, settle=lambda: None)
+    assert r["ok"] and abs(r["mean"] - C.AE_TARGET) <= C.AE_TOL * C.AE_TARGET, r
+
+
+def test_auto_expose_settles_below_target_when_more_would_blow_the_table_out():
+    # mostly black mat: on target the white part is blown out, just under it nothing is
+    dev = uvc()
+    frame, measure = table(dev, (0.75, 0.2), (0.25, 2.0))
+    r = C.auto_expose(dev.controls(), measure, cap=200, settle=lambda: None)
+    assert r["ok"] and measure()["sat"] == 0.0 and frame().max() > 120, (r, measure())
+    assert r["steps"] < 16, r                        # settled, didn't hunt until the steps ran out
+
+
+def test_auto_expose_says_too_bright_when_the_table_stays_blown_out():
+    dev = uvc()
+    frame, measure = table(dev, (0.5, 20.0), (0.5, 500.0))
+    r = C.auto_expose(dev.controls(), measure, cap=200, settle=lambda: None)
+    assert not r["ok"] and "too bright" in r["why"], r
+
+
 def test_auto_expose_needs_a_manual_exposure_control():
     dev = uvc(); del dev.c[C.EXPOSURE_ABS]
     r = C.auto_expose(dev.controls(), sim(dev, 1.0), cap=200, settle=lambda: None)
